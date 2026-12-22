@@ -170,9 +170,9 @@ void identities() {
         CHECK((cmac.word(5) & 7) == 1 && (cmac.word(7) & 0x80000fff) == (0x80000000 | aid));
         CHECK(join.cls == 8 && join.fn == 0 && (join.word(0) & 255) == 2);
         CHECK((join.word(0) >> 21 & 7) == 1 && (join.word(0) >> 8 & 1) == !aid);
-        CHECK((join.word(0) >> 24 & 3) == (aid ? 2 : 0));
+        CHECK((join.word(0) >> 24 & 3) == (aid ? 2u : 0u));
         CHECK(cam.cls == 6 && cam.fn == 0 && (cam.word(1) & 255) == 2);
-        CHECK((cam.word(2) & 7) == (aid ? 5 : 1) && (cam.word(3) & 63) == 1);
+        CHECK((cam.word(2) & 7) == (aid ? 5u : 1u) && (cam.word(3) & 63) == 1);
         CHECK((cam.word(8) & 0x3fff) == 0x902 && (cam.word(9) & 4095) == aid);
         CHECK((cam.word(12) & 255) == 1 && (cam.word(13) & 1));
     }

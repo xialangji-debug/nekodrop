@@ -326,10 +326,11 @@ jobs:
   # RTL8832CU USB radio + WinUSB driver package. The winawdl/devourer sources
   # are fetched (not in this repo), so this job runs the full fetch-deps.ps1.
   rtl-usb:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || inputs.rtw8922_sta
     runs-on: windows-2025
     steps:
       - name: Exclude workspace from Windows Defender
+        if: github.event_name == 'pull_request'
         shell: pwsh
         run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4

@@ -6,6 +6,13 @@
 
 ---
 
+## Unreleased / 尚未发布
+
+- Optional experimental RTL8922AE (`10EC:8922`) same-channel Wi-Fi and AirDrop build. Standard builds and RTL8922AE-VS remain On-Demand.
+- RTL8922AE（`10EC:8922`）新增同信道 Wi-Fi 与 AirDrop 并发实验构建。常规构建及 RTL8922AE-VS 保持按需接管。
+
+---
+
 ## v3.6.0 (Stable / 稳定版)
 
 ### 中文

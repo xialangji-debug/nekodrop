@@ -181,7 +181,7 @@
 | **MediaTek / AMD** | `mtkradio` | MT7921 / AMD RZ608 | 按需接管 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>双向已跑通；RZ608 硬件 TX BA + A-MSDU 发送实测可达约 23 MB/s</sub> |
 | **MediaTek** | `mtkradio` | MT7920（`14C3:7920`） | 5 GHz 同时连 Wi-Fi/ 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>实验性，两台 Acer Nitro 实测双向传输，其中一台验证了同时上网</sub> |
 | **Realtek** | `devourer` | RTL8852CE | 按需接管 | <img src="../badges/tier-gold.png" alt="Gold" height="24"> |
-| **Realtek** | `rtw89radio` | [RTL8922AE（`10EC:8922`，Wi-Fi 7）](../RTL8922AE.md) | 仅按需接管 | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>实测 22–33 MB/s</sub> |
+| **Realtek** | `rtw89radio` | [RTL8922AE（`10EC:8922`，Wi-Fi 7）](../RTL8922AE.md) | 按需接管；另有[同信道并发实验构建](../RTL8922AE.md#experimental-concurrent-build) | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>按需实测 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE（`10EC:B852` / `B85B`） | 按需接管 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机实测，双向 32–40 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | 按需接管 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测双向，暂无聚合提速</sub> |
 | **Realtek** | `devourer` | RTL8821CE (`10EC:C821`) | 实验性，仅按需 | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>firmware/RX/pcap 已验证；贡献者已实测与 Mac 双向 AirDrop（#565）</sub> |

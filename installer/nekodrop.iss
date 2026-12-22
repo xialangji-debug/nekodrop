@@ -19,7 +19,11 @@ MinVersion=10.0.19041
 #ifdef WpfRollback
 OutputBaseFilename=rollback-wpf-{#AppVersion}-setup
 #else
+#ifdef Rtw8922Sta
+OutputBaseFilename=nekodrop-{#AppVersion}-rtw8922-experimental-setup
+#else
 OutputBaseFilename=nekodrop-{#AppVersion}-setup
+#endif
 #endif
 OutputDir=..\build
 SolidCompression=yes

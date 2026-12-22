@@ -12,11 +12,13 @@
 # build\downloads already holds.
 # -ClientBackend wpf is only for Phase 4 rollback. Never publish its output as Rust.
 param([switch]$Offline, [switch]$BundleFirmware, [string]$TapVersion = '9.24.7-I601',
-      [ValidateSet('rust','wpf')][string]$ClientBackend = 'rust', [switch]$CiRust)
+      [ValidateSet('rust','wpf')][string]$ClientBackend = 'rust', [switch]$CiRust,
+      [switch]$Rtw8922Sta)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 $repo = Split-Path $PSScriptRoot -Parent
 $wpf = $ClientBackend -eq 'wpf'
+if ($Rtw8922Sta -and $wpf) { throw 'RTL8922AE station requires the native client' }
 # Only the workflow may supply binaries from its parallel prerequisite jobs.
 if ($CiRust -and ($wpf -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:GITHUB_RUN_ID)) {
   throw '-CiRust requires a GitHub Actions native build'
@@ -53,10 +55,10 @@ if (-not (Test-Path $rtlRadio)) { throw "RTL radio binary missing: $rtlRadio" }
 Copy-Item $rtlRadio "$stage\radio\nekodrop-radio-rtl.exe"
 
 'radio (Realtek RTL8922AE)'
-& "$PSScriptRoot\build-radio-rtw89.ps1" | Out-Null
+& "$PSScriptRoot\build-radio-rtw89.ps1" -Rtw8922Sta:$Rtw8922Sta | Out-Null
 $rtw89Build = "$repo\build\rtw89radio"
 Copy-Item "$rtw89Build\nekodrop-radio-rtw89.exe" "$stage\radio\"
-if ($Offline -or $wpf -or $BundleFirmware) {
+if ($Offline -or $wpf -or $BundleFirmware -or $Rtw8922Sta) {
   Copy-Item "$rtw89Build\firmware\rtw8922a_fw*.bin" "$stage\radio\firmware\"
 }
 
@@ -170,7 +172,7 @@ if ($wpf) {
 
 }
 'Rust service and protocol workers'
-if (!$CiRust) { & "$PSScriptRoot\build-rust-client.ps1" -Wpf:$wpf }
+if (!$CiRust) { & "$PSScriptRoot\build-rust-client.ps1" -Wpf:$wpf -Rtw8922Sta:$Rtw8922Sta }
 if ($wpf) {
 Copy-Item "$repo\rust\target\release\nekodrop-airdrop.exe" "$stage\nekodrop-airdrop.exe" -Force
 Copy-Item "$repo\rust\target\release\nekodrop-flclash-link.exe" "$stage\nekodrop-flclash-link.exe" -Force
@@ -239,6 +241,21 @@ if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-cli manifest verification failed
     & "$stage\$binary" --selftest
     if ($LASTEXITCODE) { throw "$binary self-test failed" }
   }
+  if ($Rtw8922Sta) {
+    # Validate the staged multi-call service and daemon, not just the build options.
+    $caps = & "$stage\radio\nekodrop-radio-rtw89.exe" --station-capability
+    if ($LASTEXITCODE -or $caps -cne 'rtw8922-sta-v1') { throw 'Missing RTW89 station daemon' }
+    $cards = & "$stage\nekodrop-engine.exe" service --dump-profiles | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Could not inspect packaged service' }
+    foreach ($dev in '8922','892B') {
+      $id = "PCI\VEN_10EC&DEV_$dev"
+      $card = @($cards.cards | Where-Object { $_.hardwareId -eq $id -and !$_.pluginId })
+      if ($card.Count -ne 1 -or $card[0].concurrent -ne ($dev -eq '8922')) {
+        throw "Incorrect packaged profile: $id"
+      }
+    }
+    'PASS: packaged RTL8922AE station / RTL8922AE-VS On-Demand'
+  }
   & "$stage\nekodrop-engine.exe" cli verify-manifests "$repo"
   if ($LASTEXITCODE) { throw 'Manifest verification failed' }
   foreach ($managed in 'coreclr.dll','hostfxr.dll','PresentationFramework.dll','nekodrop.dll','nekodrop-plugin-host.dll') {
@@ -306,6 +323,7 @@ $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\P
 if ($iscc) {
   $defines = @()
   if ($wpf) { $defines += '/DWpfRollback' }
+  if ($Rtw8922Sta) { $defines += '/DRtw8922Sta' }
   & $iscc @defines "$repo\installer\nekodrop.iss" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
   $pattern = if ($wpf) { 'rollback-wpf-*-setup.exe' } else { 'nekodrop-*-setup.exe' }
@@ -316,7 +334,7 @@ if ($iscc) {
     Select-Object -First 1
   if (-not $definition) { throw "Could not parse #define AppVersion from $iss" }
   $appVersion = $definition.Matches[0].Groups[1].Value
-  $prefix = if ($wpf) { 'rollback-wpf' } else { 'nekodrop' }
+  $prefix = if ($wpf) { 'rollback-wpf' } elseif ($Rtw8922Sta) { 'nekodrop-rtw8922-experimental' } else { 'nekodrop' }
   $zip = "$repo\build\$prefix-$appVersion-windows-x64.zip"
   Compress-Archive "$stage\*" $zip -Force
   "Inno Setup not found: made $zip instead (unzip, then run install.ps1 as administrator)."

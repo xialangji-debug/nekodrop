@@ -1,5 +1,5 @@
 # The native binary set and release profile must match local packaging.
-param([switch]$Wpf)
+param([switch]$Wpf, [switch]$Rtw8922Sta)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
@@ -12,6 +12,10 @@ try {
   else {
     $buildArgs = @('build','--release','--locked','-p','nekodrop-gpui','-p','nekodrop-mcp','-p','nekodrop-engine',
                    '-p','nekodrop-plugin-host','-p','nekodrop-huaweishare','-p','nekodrop-flclash-shim')
+  }
+  if ($Rtw8922Sta) {
+    if ($Wpf) { throw 'RTL8922AE station requires the native client' }
+    $buildArgs += @('--features','nekodrop-engine/rtw8922-sta')
   }
   & $cargo @buildArgs
   if ($LASTEXITCODE -ne 0) { throw 'Rust backend workspace build failed' }

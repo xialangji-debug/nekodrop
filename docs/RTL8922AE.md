@@ -1,10 +1,34 @@
 # Realtek RTL8922AE (`10EC:8922`) — User-Mode Radio & Integration
 
-The **Realtek RTL8922AE** (`PCI\VEN_10EC&DEV_8922`, Wi-Fi 7) supports experimental AirDrop through `rtw89radio` in **On-Demand mode only**. NekoDrop uses `nekodrop-radio-rtw89.exe` during an AirDrop session and returns the card to the native Realtek driver when the session goes idle. Windows can then reconnect to Wi-Fi.
+The **Realtek RTL8922AE** (`PCI\VEN_10EC&DEV_8922`, Wi-Fi 7) supports experimental AirDrop through `rtw89radio` in **On-Demand mode by default**. NekoDrop uses `nekodrop-radio-rtw89.exe` during an AirDrop session and returns the card to the native Realtek driver when the session goes idle. Windows can then reconnect to Wi-Fi.
 
 Two-way AirDrop was tested with an iPhone on channel 149 at 80 MHz. The Block Ack builds measured **22.0–26.8 MB/s** from Windows to iPhone and **33.1 MB/s** from iPhone to Windows. See [Bulk transfer benchmarks](#bulk-transfer-benchmarks) for the test setup and timing.
 
 ---
+
+## Experimental concurrent build
+
+For PCI `10EC:8922` only. The standard build and `10EC:892B` (RTL8922AE-VS) remain
+On-Demand. Build with `scripts/build-installer.ps1 -Rtw8922Sta` after the usual dependency
+setup, or manually dispatch **build** with `rtw8922_sta` checked. Use the matched
+experimental engine and radio together. This is not a signed release.
+
+1. Keep the vendor driver and [recovery instructions](SUPPORT.md) nearby. Connect Windows
+   to a visible WPA2-Personal network on 5 GHz channel 44. A free dedicated station TAP
+   is required. Switching the driver briefly interrupts connectivity.
+2. Explicitly select Concurrent. On automatic channel selection, the service follows the
+   current Windows AP on 44 for this session. A manual pin must match the AP. Channel 149
+   requires an explicit matching pin and has **only been tested offline**. No off-channel
+   scans, roaming, 2.4/6 GHz station, WPA3 or HE station mode.
+3. Windows sees the TAP as Ethernet. The physical uplink is the same wireless adapter as
+   AWDL. Select Off to return it to Windows before switching networks. After a detected
+   sleep/resume the experimental station gives the adapter back instead of replaying a
+   stale connection. Select Concurrent again after Windows reconnects.
+
+An earlier 44/80 MHz prototype completed AirDrop transfers in both directions with an
+iPhone and kept Internet access during reception, without a second uplink. An earlier
+attempt stopped before a file offer. This is not a benchmark or hardware validation of
+the packaged build. The throughput numbers below refer to On-Demand only.
 
 ## Hardware & Firmware Baseline
 

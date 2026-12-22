@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Only used with a matching RTW89_EXPERIMENTAL_STA build.
+rtw8922-sta = []
+
 [dependencies]
 hex.workspace = true
 nekodrop-contracts.workspace = true

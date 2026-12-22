@@ -107,10 +107,15 @@ impl SupervisorInner {
         }
         Some(std::borrow::Cow::Borrowed(line))
     }
-    fn fault(&mut self, detail: String, now: Instant) {
+    pub(super) fn fault(&mut self, detail: String, now: Instant) {
         self.state = RadioState::Error;
         self.detail = detail;
         self.mode_changing = false;
+        // A lost firmware ACK can leave the second identity partially applied.
+        // Return the card through the normal stop path instead of retrying it.
+        if self.fixed_concurrent() {
+            self.rt.hold = true;
+        }
         if self.rt.hold || self.rt.retries >= 5 {
             if !self.rt.hold {
                 if self.detail.to_ascii_lowercase().contains("dma")
@@ -162,7 +167,11 @@ impl SupervisorInner {
         if self.state == RadioState::Off || at < self.started_at + seconds(5) {
             return false;
         }
-        if self.rt.retained {
+        if self.fixed_concurrent() {
+            // Windows may have selected another AP after sleep. Give it the card
+            // instead of replaying a stale association or retaking it on a BLE wake.
+            self.mode(NetMode::Off);
+        } else if self.rt.retained {
             self.stop()
         } else {
             self.rt.retries = 0;
@@ -242,6 +251,15 @@ impl SupervisorInner {
             return;
         }
         if self.state != RadioState::On {
+            return;
+        }
+        // The pinned RTL8922AE experiment cannot scan for another AP. Allow
+        // the radio's 15 s association attempt, but do not hold the card forever.
+        if self.fixed_station_active() && self.wifi != "connected" {
+            let down = *self.rt.down.get_or_insert(now);
+            if age(now, down) > seconds(20) {
+                self.fault("RTL8922AE Wi-Fi association timed out".into(), now);
+            }
             return;
         }
         if age(now, self.started_at) > seconds(120) {

@@ -96,6 +96,8 @@ pub trait HardwareBackend: Send + Sync {
     fn candidates(&self) -> Vec<CardCandidate>;
     fn manual(&self, hw: &str, model: &str);
     fn native(&self, c: &CardInfo) -> Native;
+    /// Re-read the active link, without requesting any profile keys.
+    fn current_link(&self, c: &CardInfo) -> Option<WlanNetwork>;
     fn wired(&self) -> bool;
     fn backup(&self, c: &CardInfo) -> Result<()>;
     /// Ensures required firmware blobs for `c` exist on disk before taking the card.
@@ -188,6 +190,9 @@ struct SupervisorRuntime {
     commands: VecDeque<String>,
     known: KnownNetworks,
     net: Option<WlanNetwork>,
+    // A selection from the existing mode menu, not a persisted preference.
+    // Never treat a default configuration at service boot as this request.
+    follow_windows_channel: bool,
     manual: bool,
     user_off: bool,
     station: bool,
@@ -253,6 +258,7 @@ impl SupervisorRuntime {
             commands: VecDeque::new(),
             known,
             net: None,
+            follow_windows_channel: false,
             manual: false,
             user_off: false,
             station: false,
@@ -370,8 +376,22 @@ impl SupervisorInner {
         self.rt.retry_at = None;
         self.rt.commands.clear();
     }
-    fn effective_pin(&self)->i32 {
-        if let Some((_ ,_, "pinChannel",ch))=self.trial{ch}else{self.config.pin_channel}
+    fn fixed_concurrent(&self) -> bool {
+        self.active_profile.as_ref().is_some_and(|p| p.requires_fixed_station())
+            && self.effective_mode() == NetMode::Concurrent
+    }
+    fn pin_for_link(&self, channel: Option<i32>) -> i32 {
+        if let Some((_, _, "pinChannel", ch)) = self.trial {
+            return ch;
+        }
+        if self.rt.follow_windows_channel && self.fixed_concurrent() && self.config.pin_channel == 0 {
+            // Only 44 has hardware validation. Testing 149 requires an explicit matching pin.
+            return channel.filter(|&ch| ch == 44).unwrap_or(0);
+        }
+        self.config.pin_channel
+    }
+    fn effective_pin(&self) -> i32 {
+        self.pin_for_link(self.rt.net.as_ref().map(|n| n.channel))
     }
     fn channel(&self) -> i32 {
         [
@@ -408,6 +428,7 @@ impl SupervisorInner {
         self.queue(Work::Launch(self.channel()))
     }
     fn stop(&mut self) {
+        self.rt.follow_windows_channel = false;
         self.rt.resume = false;
         self.rt.quick = None;
         self.rt.pending_join = None;
@@ -427,12 +448,27 @@ impl SupervisorInner {
         self.config.mode = m;
         self.rt.hold = false;
         self.concurrent_fallback.clear();
-        self.config.unsupported_networks.clear();
+        if !self.fixed_concurrent() {
+            self.config.unsupported_networks.clear();
+        }
         self.rt.user_off = keep_user_wifi_off(m, self.rt.user_off);
         if self.config.paused_after_quit {
             return;
         }
         let selected = self.effective_mode();
+        // Use the current AP for this session only. An explicit pin still wins;
+        // the station launch verifies the AP again after backing up Windows.
+        self.rt.follow_windows_channel = self.fixed_concurrent()
+            && self.config.pin_channel == 0 && self.trial.is_none()
+            && !self.rt.manual && !self.rt.user_off;
+        if prev != NetMode::Concurrent && self.fixed_concurrent() && self.rt.card.is_some() {
+            // On-demand already owns the radio and there is no native link
+            // to inherit. Restore it before reading the current AP.
+            self.rt.resume = true;
+            self.rt.quit_return = true;
+            self.queue(Work::Return);
+            return;
+        }
         let pending = self.rt.switch.is_some() || matches!(self.rt.pending, Some(Work::Switch(_)));
         if can_switch_awdl(
             prev,
@@ -529,6 +565,13 @@ impl SupervisorInner {
                 _ => {}
             }
         }
+        if self.fixed_concurrent() {
+            cfg.pin_channel = self.effective_pin();
+            // Don't inherit station features from an Intel/MediaTek profile.
+            cfg.high_throughput = false;
+            cfg.station_wifi6 = false;
+            cfg.data_plane_accel = false;
+        }
         cfg
     }
 
@@ -565,9 +608,9 @@ impl SupervisorInner {
             "supportedWidths": self.channel_widths(),
             "channelWidth": self.config.channel_widths.get(&profile.hardware_id()).copied()
                 .filter(|w|self.channel_widths().contains(w)).unwrap_or(0),
-            "highThroughput": self.config.high_throughput,
-            "dataPlaneAccel": self.config.data_plane_accel,
-            "stationWifi6": self.config.station_wifi6,
+            "highThroughput": self.config.high_throughput && !self.fixed_concurrent(),
+            "dataPlaneAccel": self.config.data_plane_accel && !self.fixed_concurrent(),
+            "stationWifi6": self.config.station_wifi6 && !self.fixed_concurrent(),
             "supportedOptions": supported_options,
             "radioSaved": self.config.radio_baseline.is_some() || self.config.channel_baseline.is_some(),
             "radioTrial": self.trial.map(|(_,_,key,on)|json!({"key":key,"on":if key=="pinChannel"{json!(on)}else{json!(on!=0)}})),
@@ -720,6 +763,11 @@ impl Supervisor {
         if let Some(c) = card {
             s.card(&c)
         }
+        // Concurrent is also the legacy config default for On-Demand-only cards.
+        // Do not interpret an upgrade, restart or persisted pin as a fresh opt-in.
+        if s.fixed_concurrent() {
+            s.config.mode = NetMode::OnDemand;
+        }
         if !s.config.paused_after_quit && s.effective_mode() == NetMode::Concurrent {
             s.start(false)
         } else {
@@ -808,6 +856,7 @@ impl Supervisor {
         let mut save = false;
         match action {
             "status" => return vec![s.snapshot()],
+            "radio-profile" if s.fixed_concurrent() => return replies,
             "radio-profile" => {
                 if cmd["reset"]==true {
                     s.stop_trial(now);
@@ -874,6 +923,7 @@ impl Supervisor {
                     save=true;
                 }
             }
+            "radio-trial" if s.fixed_concurrent() => return replies,
             "radio-trial" => {
                 if cmd["stop"] == true {
                     if s.trial.is_some_and(|t| t.0 == id) {
@@ -1028,6 +1078,17 @@ impl Supervisor {
                     ""
                 };
                 replies.push(json!({"event":"card-manual","error":error}))
+            }
+            // The fixed-channel RTL station follows Windows. Do not enqueue
+            // off-channel scans or replace its checked link in a live session.
+            "wifi-connect" if s.fixed_concurrent() => {
+                replies.push(json!({"event":"wifi-connect","ssid":cmd["ssid"],
+                    "error":"Return the card to Windows before changing Wi-Fi."}));
+            }
+            "wifi-scan" | "wifi-auto" | "wifi-forget" if s.fixed_concurrent() => return replies,
+            "wifi-disconnect" if s.fixed_concurrent() => {
+                s.mode(NetMode::Off);
+                save = true;
             }
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {

@@ -619,6 +619,15 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
                 args.push("--country".to_string());
                 args.push(c.to_string());
             }
+            if adapted.profile.requires_fixed_station() && matches!(adapted.channel, 44 | 149) {
+                if let Some(sta) = &adapted.sta_conf {
+                    // Follow the MT7925 launch contract: never advertise HE80
+                    // to awdld unless the radio actually got --he80.
+                    awdl_he80_follows_radio = true;
+                    args.push("--sta-config".to_string());
+                    args.push(sta.clone());
+                }
+            }
         }
         ChipKind::Plugin => {
             if let Some(meta) = &adapted.profile.plugin_launch {
@@ -742,6 +751,25 @@ mod tests {
         assert_eq!(got.exe_name, exe);
         let want: Vec<String> = expected_args.iter().map(|s| (*s).to_string()).collect();
         assert_eq!(got.args, want);
+    }
+
+    #[test]
+    fn rtw8922_station_is_opt_in_and_device_specific() {
+        for dev in ["8922", "892B"] {
+            let id = format!(r"PCI\VEN_10EC&DEV_{dev}");
+            let enabled = cfg!(feature = "rtw8922-sta") && dev == "8922";
+            for p in [match_active(&id).unwrap(), manual_profile(&id, "rtl8922ae").unwrap()] {
+                assert_eq!(p.capabilities.supports_concurrent_wifi, enabled);
+                assert_eq!(p.requires_fixed_station(), enabled);
+                for ch in [6, 36, 44, 149] {
+                    let mut start = RadioStart::new(p.clone(), ch);
+                    assert!(!build_radio_launch(&start).args.iter().any(|a| a == "--sta-config"));
+                    start.sta_conf = Some(r"C:\run\sta.conf".into());
+                    let argv = build_radio_launch(&start).args;
+                    assert_eq!(argv.iter().any(|a| a == "--sta-config"), enabled && matches!(ch, 44 | 149));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1303,7 +1331,11 @@ mod tests {
                 false,
             ),
             "nekodrop-radio-rtw89.exe",
-            &["149", "--width", "80", "--country", "CA"],
+            if cfg!(feature = "rtw8922-sta") {
+                &["149", "--width", "80", "--country", "CA", "--sta-config", r"C:\run\sta.conf"]
+            } else {
+                &["149", "--width", "80", "--country", "CA"]
+            },
         );
 
         // TP-Link RTL8832CU USB

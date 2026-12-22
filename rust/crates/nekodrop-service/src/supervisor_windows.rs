@@ -230,10 +230,18 @@ impl HardwareBackend for WindowsHardwareBackend {
         Native {
             current,
             current_denied,
-            saved: id.map(wlan::saved_profiles).unwrap_or_default(),
+            // Only the live Windows link is supported by the RTL station.
+            saved: if c.profile.requires_fixed_station() {
+                Vec::new()
+            } else {
+                id.map(wlan::saved_profiles).unwrap_or_default()
+            },
             mac: id.and_then(tap_mac::windows_wifi_mac),
             radio: id.and_then(wlan::software_radio_enabled),
         }
+    }
+    fn current_link(&self, c: &CardInfo) -> Option<WlanNetwork> {
+        wlan::current(false, Some(c.network_interface_id?))
     }
     fn wired(&self) -> bool {
         wlan::wired_up()

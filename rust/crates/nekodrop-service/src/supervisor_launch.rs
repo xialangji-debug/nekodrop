@@ -1,6 +1,78 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
+
+// The fixed-channel backend always needs a resolved pin, either set by the
+// user or derived from the native link on explicit concurrent selection.
+fn fixed_station_ready(pin: i32, ap: Option<i32>, tap: bool) -> bool {
+    tap && matches!(pin, 44 | 149) && ap == Some(pin)
+}
+
+fn valid_station_tap(t: &Adapter) -> bool {
+    !t.id.is_nil() && t.radio_id.parse::<Uuid>() == Ok(t.id)
+}
+
+#[cfg(test)]
+#[test]
+fn rtw8922_rejects_unsafe_takeovers() {
+    for ch in [44, 149] {
+        assert!(fixed_station_ready(ch, Some(ch), true));
+        assert!(!fixed_station_ready(ch, Some(ch), false));
+        assert!(!fixed_station_ready(ch, None, true));
+        assert!(!fixed_station_ready(0, Some(ch), true));
+    }
+    assert!(!fixed_station_ready(44, Some(149), true));
+    assert!(!fixed_station_ready(6, Some(6), true));
+}
+
 impl SupervisorInner {
+    pub(super) fn fixed_station_active(&self) -> bool {
+        self.rt.station
+            && self
+                .rt
+                .card
+                .as_ref()
+                .is_some_and(|c| c.profile.requires_fixed_station())
+    }
+
+    pub(super) fn fixed_native_idle(&self) -> bool {
+        self.active_profile
+            .as_ref()
+            .is_some_and(|p| p.requires_fixed_station())
+            && self.rt.card.is_none()
+            && !self.rt.proxy_ready
+            && !self.rt.unclean
+            && self.config.station_tap_id.is_none()
+            && !self.config.card_off_bus
+    }
+
+    // Only a fresh, native launch can fail without needing a hand-back. A stale
+    // proxy/TAP or an unclean stop still belongs to the normal recovery path.
+    fn reject_station_preflight(&mut self, epoch: u64, reason: String) -> Result<()> {
+        if self.rt.epoch != epoch {
+            return Ok(());
+        }
+        if !self.fixed_native_idle() {
+            return Err(reason);
+        }
+        self.note(format!("{reason}; leaving the card with Windows"));
+        self.detail = reason;
+        self.state = RadioState::Error;
+        self.mode_changing = false;
+        self.rt.hold = true;
+        self.rt.vendor_returned = true;
+        self.rt.wanted = false;
+        self.rt.resume = false;
+        self.rt.quick = None;
+        self.rt.pending_join = None;
+        self.rt.pending_scan = None;
+        self.rt.follow_windows_channel = false;
+        self.rt.commands.clear();
+        self.rt.net = None;
+        self.rt.manual = false;
+        self.ssid.clear();
+        Ok(())
+    }
+
     pub(super) fn relaunch(&mut self) {
         if self.rt.wanted
             && !self.rt.retained
@@ -26,6 +98,90 @@ impl SupervisorInner {
     }
 }
 impl Supervisor {
+    // Check prerequisites before backup: the Windows backend may restore old
+    // WLAN settings as part of backup. Never hold the state lock over I/O.
+    fn fixed_station_tap(&self, c: &CardInfo, data: &Native) -> Result<Adapter> {
+        if !card::vendor_driver_started(Some(c), &c.instance_id, &c.inf_path) {
+            return Err("RTL8922AE needs a running Windows Wi-Fi driver".into());
+        }
+        let net = data
+            .current
+            .as_ref()
+            .ok_or("RTL8922AE needs a connected Windows AP")?;
+        {
+            let s = self.lock();
+            if s.rt.user_off || s.rt.manual || data.current_denied {
+                return Err("RTL8922AE needs the current Windows Wi-Fi connection".into());
+            }
+            if !fixed_station_ready(s.pin_for_link(Some(net.channel)), Some(net.channel), true) {
+                return Err("Use channel 44 or explicitly pin 149; the Windows AP must match".into());
+            }
+            if net.ssid.is_empty() || net.bssid.is_empty()
+                || net.security != "WPA2-Personal" || net.open
+            {
+                return Err("RTL8922AE needs the current WPA2-Personal Wi-Fi connection".into());
+            }
+            if let Some(reason) = crate::wlan::unjoinable(net) {
+                return Err(format!("RTL8922AE cannot join the current AP: {reason}"));
+            }
+            if let Some(b) = s.config.unsupported_networks.get(&net.ssid) {
+                if b.seen_utc > utc(now_ms() - 604800000) {
+                    return Err(format!(
+                        "RTL8922AE cannot join the current AP: {}",
+                        b.reason
+                    ));
+                }
+            }
+        }
+        let tap = self
+            .hw
+            .tap()
+            .filter(|t| !t.up && valid_station_tap(t))
+            .ok_or("RTL8922AE needs a dedicated TAP with a matching adapter ID")?;
+        self.hw.ensure_firmware(c)?;
+        Ok(tap)
+    }
+
+    // Backup can restore WLAN settings and the AP may roam while it runs. Do
+    // not transfer ownership based on a stale link or a newly created TAP.
+    fn recheck_fixed_link(&self, c: &CardInfo, expected_tap: Uuid) -> Result<Adapter> {
+        let current = self.hw.find(Some(&c.instance_id));
+        if !card::vendor_driver_started(current.as_ref(), &c.instance_id, &c.inf_path)
+            || !current.as_ref().is_some_and(|now| {
+                now.profile.requires_fixed_station()
+                    && now.network_interface_id == c.network_interface_id
+                    && now.network_interface_id.is_some_and(|id| !id.is_nil())
+            })
+        {
+            return Err("RTL8922AE adapter or Windows driver changed during backup".into());
+        }
+        let tap = self
+            .hw
+            .tap()
+            .filter(|t| !t.up && t.id == expected_tap && valid_station_tap(t))
+            .ok_or("RTL8922AE dedicated TAP changed during backup")?;
+        let link = self
+            .hw
+            .current_link(c)
+            .ok_or("RTL8922AE lost the current Windows AP during backup")?;
+        let s = self.lock();
+        if s.rt.user_off
+            || s.rt.manual
+            || s.effective_mode() != NetMode::Concurrent
+            || !fixed_station_ready(s.effective_pin(), Some(link.channel), true)
+            || !s.rt.net.as_ref().is_some_and(|n| {
+                n.channel == link.channel
+                    && n.ssid == link.ssid
+                    && n.bssid.eq_ignore_ascii_case(&link.bssid)
+                    && n.security == link.security
+                    && n.open == link.open
+            })
+        {
+            return Err("RTL8922AE Windows connection changed during backup".into());
+        }
+        Ok(tap)
+    }
+
     pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant) -> Result<()> {
         self.wait_restore();
         let (old, traits) = {
@@ -82,9 +238,20 @@ impl Supervisor {
 
             s.effective_mode() == NetMode::Concurrent
         };
+        let fixed_sta = concurrent && c.profile.requires_fixed_station();
         let native = fresh && !card::bound_to_proxy(&c);
+        if fixed_sta && fresh && !native {
+            return Err("RTL8922AE experiment needs the native Windows driver at startup".into());
+        }
+        let mut checked_tap = None;
         if native {
             let data = self.hw.native(&c);
+            if fixed_sta {
+                match self.fixed_station_tap(&c, &data) {
+                    Ok(tap) => checked_tap = Some(tap),
+                    Err(e) => return self.lock().reject_station_preflight(epoch, e),
+                }
+            }
             let wired = data.current.is_none() && self.hw.wired();
             {
                 let mut s = self.lock();
@@ -104,7 +271,9 @@ impl Supervisor {
                     s.rt.windows_ssid = net.ssid.clone()
                 }
                 if concurrent {
-                    s.rt.known.import_profiles(data.saved);
+                    if !fixed_sta {
+                        s.rt.known.import_profiles(data.saved);
+                    }
                     if data.current_denied {
                         s.note("Wi-Fi: Windows denied access to the current network (5); enable Location services in Settings > Privacy & security > Location");
                     }
@@ -132,15 +301,17 @@ impl Supervisor {
                                 self.save(&s);
                                 return Ok(());
                             }
-                            s.rt.known.remember(
-                                &net.ssid,
-                                net.passphrase.clone(),
-                                net.psk_hex.clone(),
-                                net.open,
-                                None,
-                                true,
-                                None,
-                            );
+                            if !fixed_sta {
+                                s.rt.known.remember(
+                                    &net.ssid,
+                                    net.passphrase.clone(),
+                                    net.psk_hex.clone(),
+                                    net.open,
+                                    None,
+                                    true,
+                                    None,
+                                );
+                            }
                             if !s.caps.station_on_24ghz && net.channel <= 14 {
                                 s.note(format!(
                                     "Wi-Fi: Windows is on 2.4 GHz (channel {}); scanning for a 5 GHz AP",
@@ -167,7 +338,18 @@ impl Supervisor {
                 }
                 self.save(&s)
             }
-            self.hw.backup(&c)?;
+            if let Err(e) = self.hw.backup(&c) {
+                if fixed_sta {
+                    return self.lock().reject_station_preflight(epoch, e);
+                }
+                return Err(e);
+            }
+            if let Some(tap) = &checked_tap {
+                match self.recheck_fixed_link(&c, tap.id) {
+                    Ok(fresh) => checked_tap = Some(fresh),
+                    Err(e) => return self.lock().reject_station_preflight(epoch, e),
+                }
+            }
         }
         let (net, cfg, gen) = {
             let mut s = self.lock();
@@ -184,13 +366,24 @@ impl Supervisor {
             s.ssid = n.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
             (n, s.launch_config(), s.rt.generation)
         };
-        let tap = net.as_ref().and_then(|_| self.hw.tap());
+        let tap = net.as_ref().and_then(|_| checked_tap.or_else(|| self.hw.tap()));
         if self.lock().rt.epoch != epoch {
             return Ok(());
         }
-        if let Err(e) = self.hw.ensure_firmware(&c) {
-            self.log(&format!("firmware check failed: {e}"));
-            return Err(e);
+        if fixed_sta
+            && !fixed_station_ready(
+                cfg.pin_channel,
+                net.as_ref().map(|n| n.channel),
+                tap.as_ref().is_some_and(valid_station_tap),
+            )
+        {
+            return Err("RTL8922AE experiment requires a dedicated TAP and the AP pinned to 44 or 149".into());
+        }
+        if !(native && fixed_sta) {
+            if let Err(e) = self.hw.ensure_firmware(&c) {
+                self.log(&format!("firmware check failed: {e}"));
+                return Err(e);
+            }
         }
         if !(self.lock().rt.proxy_ready || (c.started && card::taken_by_our_proxy(&c))) {
             let inf = c.inf_path.rsplit(['\\', '/']).next().unwrap_or_default();
@@ -270,6 +463,13 @@ impl Supervisor {
             s.tx_stall.reset();
             s.rx_deaf.reset();
             s.rt.station = id.is_some();
+            if fixed_sta {
+                // Do not inherit liveness evidence from a previous Windows network.
+                s.rt.failures = 0;
+                s.rt.gateway = None;
+                s.rt.answered.clear();
+                s.rt.down = None;
+            }
             self.save(&s)
         }
         self.log(&format!("starting {} on channel {ch}", launch.exe_name));

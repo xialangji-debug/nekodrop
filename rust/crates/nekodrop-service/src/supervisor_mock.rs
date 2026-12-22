@@ -15,10 +15,22 @@ struct Sim {
     code10: u32,
     busy: bool,
     current: Option<WlanNetwork>,
+    access_denied: bool,
     silent: bool,
     no_gateway: bool,
     restore_fail: bool,
     fail_proxy: bool,
+    no_tap: bool,
+    tap_busy: bool,
+    wrong_tap: bool,
+    fail_firmware: bool,
+    fail_radio: bool,
+    fail_backup: bool,
+    #[cfg(test)]
+    after_backup: Option<fn(&mut Sim)>,
+    tap_id: Option<Uuid>,
+    interface_id: Option<Uuid>,
+    driver_problem: u32,
     last_launch: Option<RadioLaunch>,
 }
 pub struct MockHardwareBackend {
@@ -92,7 +104,8 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn find(&self, _: Option<&str>) -> Option<CardInfo> {
         self.record("find");
-        let proxy = self.state().proxy;
+        let m = self.state();
+        let proxy = m.proxy;
         Some(CardInfo {
             instance_id: "PCI\\mock".into(),
             hardware_id: self.profile.hardware_id(),
@@ -104,8 +117,8 @@ impl HardwareBackend for MockHardwareBackend {
             },
             inf_path: if proxy { "proxy.inf" } else { "vendor.inf" }.into(),
             provider: "vendor".into(),
-            network_interface_id: Some(Uuid::nil()),
-            problem: 0,
+            network_interface_id: Some(m.interface_id.unwrap_or_else(Uuid::nil)),
+            problem: m.driver_problem,
             started: true,
         })
     }
@@ -120,14 +133,17 @@ impl HardwareBackend for MockHardwareBackend {
     fn manual(&self, _: &str, _: &str) {
         self.record("manual")
     }
-    fn native(&self, _: &CardInfo) -> Native {
+    fn native(&self, c: &CardInfo) -> Native {
         self.record("current");
-        self.record("profiles");
+        if !c.profile.requires_fixed_station() {
+            self.record("profiles");
+        }
         self.record("radio-state");
         self.record("windows-mac");
+        let m = self.state();
         Native {
-            current_denied: false,
-            current: self.state().current.clone(),
+            current_denied: m.access_denied,
+            current: m.current.clone(),
             saved: vec![SavedProfile {
                 ssid: "Home".into(),
                 auto_connect: true,
@@ -138,14 +154,41 @@ impl HardwareBackend for MockHardwareBackend {
             radio: Some(true),
         }
     }
+    fn current_link(&self, _: &CardInfo) -> Option<WlanNetwork> {
+        self.record("link-only");
+        let m = self.state();
+        if m.access_denied {
+            return None;
+        }
+        let mut link = m.current.clone()?;
+        link.passphrase = None;
+        link.psk_hex = None;
+        Some(link)
+    }
     fn wired(&self) -> bool {
         self.record("wired");
         false
     }
     fn backup(&self, _: &CardInfo) -> Result<()> {
         self.record("backup");
+        if self.state().fail_backup {
+            return Err("backup failed".into());
+        }
         self.record("save-ipv4");
         self.record("save-wake");
+        #[cfg(test)]
+        {
+            let mut m = self.state();
+            if let Some(change) = m.after_backup.take() {
+                change(&mut m);
+            }
+        }
+        Ok(())
+    }
+    fn ensure_firmware(&self, _: &CardInfo) -> Result<()> {
+        if self.state().fail_firmware {
+            return Err("firmware unavailable".into());
+        }
         Ok(())
     }
     fn bind_proxy(&self, _: &CardInfo) -> Result<()> {
@@ -202,8 +245,15 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn tap(&self) -> Option<Adapter> {
         self.record("tap");
+        let m = self.state();
+        if m.no_tap {
+            return None;
+        }
+        let id = m.tap_id.unwrap_or_else(|| Uuid::from_u128(10));
         Some(Adapter {
-            id: Uuid::from_u128(10),
+            id,
+            up: m.tap_busy,
+            radio_id: if m.wrong_tap { Uuid::from_u128(11) } else { id }.to_string(),
             ..Default::default()
         })
     }
@@ -239,6 +289,9 @@ impl HardwareBackend for MockHardwareBackend {
         self.record("radio");
         let mut m = self.state();
         m.last_launch = Some(launch);
+        if m.fail_radio {
+            return Err("radio failed to start".into());
+        }
         m.radio = true;
         m.generation = g;
         Ok(())
@@ -284,6 +337,687 @@ fn setup(cfg: ServiceConfig, chip: ChipKind) -> (Supervisor, Arc<MockHardwareBac
 fn sec(n: u64) -> Duration {
     Duration::from_secs(n)
 }
+
+#[test]
+fn intel_gateway_failure_still_uses_rejoin() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home".into(),
+        channel: 44,
+        open: true,
+        ..Default::default()
+    });
+    s.boot();
+    s.tick(t);
+    h.state().awdl = true;
+    {
+        let mut inner = s.lock();
+        inner.state = RadioState::On;
+        inner.mode_changing = false;
+        inner.wifi_state("connected", "", t);
+    }
+    s.tick(t + sec(20));
+    h.state().silent = true;
+    for dt in [35, 50, 65, 80] {
+        s.tick(t + sec(dt));
+    }
+    h.ordered(&["ping", "dns", "rejoin"]);
+    assert!(h.state().proxy);
+}
+
+#[cfg(all(test, feature = "rtw8922-sta"))]
+mod rtw8922_tests {
+    use super::*;
+
+    fn experiment(channel: i32) -> (Supervisor, Arc<MockHardwareBackend>, Instant) {
+        let profile = builtin_profiles()
+            .into_iter()
+            .find(|p| p.requires_fixed_station())
+            .unwrap();
+        let h = Arc::new(MockHardwareBackend::with_profile(profile));
+        h.state().interface_id = Some(Uuid::from_u128(7));
+        h.state().current = Some(WlanNetwork {
+            ssid: "Home".into(),
+            channel,
+            bssid: "02:00:00:00:00:01".into(),
+            security: "WPA2-Personal".into(),
+            passphrase: Some("test-only".into()),
+            ..Default::default()
+        });
+        let cfg = ServiceConfig {
+            pin_channel: channel,
+            mode: NetMode::Concurrent,
+            ..Default::default()
+        };
+        let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+        (s, h, Instant::now())
+    }
+
+    fn request_concurrent(s: &Supervisor, t: Instant) {
+        s.boot();
+        s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t);
+    }
+
+    #[test]
+    fn installation_or_restart_does_not_opt_in_even_with_a_saved_pin() {
+        for pin in [0, 44, 149] {
+            let (s, h, t) = experiment(44);
+            s.lock().config.pin_channel = pin;
+            s.boot();
+            s.tick(t);
+            assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+            assert!(!h.state().proxy);
+            assert!(!h.state().ops.iter().any(|op| op == "backup" || op == "radio"));
+        }
+    }
+
+    #[test]
+    fn wake_returns_to_windows_once_and_does_not_reuse_the_old_link() {
+        let (s, h, t) = menu(44);
+        select(&s, &h, t, 44);
+        h.state().current.as_mut().unwrap().channel = 149;
+        for dt in [15, 16, 120] {
+            s.woke(t + sec(dt));
+            s.tick(t + sec(dt));
+        }
+        s.dispatch(1, &json!({"do":"wake","fromBle":true}), t + sec(121));
+        s.tick(t + sec(121));
+        assert_eq!(s.snapshot()["effectiveMode"], "off");
+        assert_eq!(s.lock().effective_pin(), 0);
+        assert!(s.lock().config.station_tap_id.is_none());
+        h.ordered(&["radio", "release", "vendor", "connect-default"]);
+        let m = h.state();
+        assert!(!m.proxy && !m.radio && !m.awdl);
+        for op in ["proxy", "radio", "release", "vendor"] {
+            assert_eq!(m.ops.iter().filter(|v| *v == op).count(), 1, "{op}");
+        }
+    }
+
+    fn assert_stopped(s: &Supervisor, h: &MockHardwareBackend, t: Instant, attempts: usize) {
+        for dt in [1, 3, 8, 35, 120, 300] {
+            s.tick(t + sec(dt));
+        }
+        assert_eq!(s.state(), RadioState::Error);
+        let inner = s.lock();
+        assert!(inner.rt.hold && !inner.rt.wanted && inner.rt.card.is_none());
+        assert!(inner.rt.retry_at.is_none() && inner.rt.pending.is_none());
+        assert!(inner.config.station_tap_id.is_none());
+        let m = h.state();
+        assert!(!m.proxy && !m.radio);
+        for op in [
+            "proxy",
+            "radio",
+            "release",
+            "vendor",
+            "restore-ipv4",
+            "connect-default",
+        ] {
+            assert_eq!(
+                m.ops.iter().filter(|v| *v == op).count(),
+                attempts,
+                "{op}: {:?}",
+                m.ops
+            );
+        }
+    }
+
+    // Start with the installed app's Off + automatic channel configuration.
+    // Use the real service commands, event parser and watchdog, not state injection.
+    fn menu(channel: i32) -> (Supervisor, Arc<MockHardwareBackend>, Instant) {
+        let (s, h, t) = experiment(channel);
+        {
+            let mut inner = s.lock();
+            inner.config.mode = NetMode::Off;
+            inner.config.pin_channel = 0;
+            inner.config.start_channel = 6;
+            inner.config.peer_channel = if channel == 44 { 149 } else { 44 };
+            inner.config.quick_release_ondemand = true;
+            inner.config.high_throughput = true;
+            inner.config.station_wifi6 = true;
+            inner.config.data_plane_accel = true;
+        }
+        h.state().current = Some(WlanNetwork {
+            ssid: "Home".into(),
+            bssid: "02:00:00:00:00:01".into(),
+            channel,
+            security: "WPA2-Personal".into(),
+            passphrase: Some("test-only".into()),
+            ..Default::default()
+        });
+        s.boot();
+        s.tick(t);
+        assert!(!h.state().proxy);
+        h.state().ops.clear();
+        (s, h, t + sec(1))
+    }
+
+    fn select(s: &Supervisor, h: &MockHardwareBackend, t: Instant, ch: i32) {
+        s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t);
+        s.tick(t);
+        h.ordered(&["current", "tap", "backup", "link-only", "proxy", "radio"]);
+        let launch = h.state().last_launch.clone().unwrap();
+        assert_eq!(launch.args[0], ch.to_string());
+        assert!(launch.args.windows(2).any(|a| a == ["--sta-config", "sta.conf"]));
+        assert_eq!(launch.awdl_he80_override, Some(false));
+        h.line(&format!("ready on channel {ch}"));
+        h.line("event: wifi connected");
+        s.tick(t + sec(1));
+        h.line("client connected");
+        s.tick(t + sec(2));
+        let snap = s.snapshot();
+        assert_eq!(snap["radio"], "on");
+        assert_eq!(snap["effectiveMode"], "concurrent");
+        assert_eq!(snap["wifi"], "connected");
+        assert_eq!(snap["pinChannel"], if ch == 149 { 149 } else { 0 }, "must not persist the temporary pin");
+        assert_eq!(snap["channel"], ch);
+        assert_eq!(snap["known"], json!([]));
+        assert!(snap["stationTapId"].is_string());
+        let inner = s.lock();
+        assert_eq!(inner.effective_pin(), ch);
+        let cfg = inner.launch_config();
+        assert!(!cfg.high_throughput && !cfg.station_wifi6 && !cfg.data_plane_accel);
+        assert!(h.state().awdl);
+    }
+
+    #[test]
+    fn menu_concurrent_stays_on_across_send_receive_and_idle() {
+        for ch in [44, 149] {
+            let (s, h, t) = menu(ch);
+            if ch == 149 { s.lock().config.pin_channel = ch; }
+            select(&s, &h, t, ch);
+            // The v3.2 desktop client uses wake/touch on Send, touch on an
+            // incoming offer, then transfer-done for either direction.
+            for (dt, msg) in [
+                (3, json!({"do":"panel-visible","on":true})),
+                (4, json!({"do":"wake"})),
+                (5, json!({"do":"touch"})),
+                (6, json!({"do":"panel-visible","on":false})),
+                (165, json!({"do":"touch"})),
+                (240, json!({"do":"transfer-done"})),
+                (300, json!({"do":"touch"})),
+                (601, json!({"do":"transfer-done"})),
+                (1801, json!({"do":"status"})),
+            ] {
+                h.line(if ch == 44 { "event: peer-channel 149" } else { "event: peer-channel 44" });
+                s.dispatch(1, &msg, t + sec(dt));
+                s.tick(t + sec(dt));
+                assert_eq!(s.state(), RadioState::On);
+                assert_eq!(s.snapshot()["channel"], ch);
+                assert_eq!(s.snapshot()["wifi"], "connected");
+                assert!(h.state().proxy && s.lock().rt.station);
+            }
+            s.dispatch(1, &json!({"do":"mode","mode":"off"}), t + sec(1802));
+            s.tick(t + sec(1802));
+            assert_eq!(s.lock().effective_pin(), if ch == 149 { 149 } else { 0 });
+            assert_eq!(s.state(), RadioState::Off);
+            h.ordered(&["radio","awdld","ping","dns","release","vendor","connect-default"]);
+            let m = h.state();
+            for op in ["radio", "proxy", "awdld", "release", "vendor"] {
+                assert_eq!(m.ops.iter().filter(|v| *v == op).count(), 1, "{op}");
+            }
+            assert!(!m.radio && !m.proxy && !m.awdl);
+        }
+    }
+
+    #[test]
+    fn reselect_reads_windows_again_and_client_quit_returns_the_card() {
+        let (s, h, t) = menu(44);
+        select(&s, &h, t, 44);
+        s.dispatch(1, &json!({"do":"mode","mode":"off"}), t + sec(3));
+        s.tick(t + sec(3));
+        h.state().current.as_mut().unwrap().bssid = "02:00:00:00:00:02".into();
+        h.state().ops.clear();
+        select(&s, &h, t + sec(4), 44);
+        h.ordered(&["station:02:00:00:00:00:02"]);
+        let reply = s.dispatch(1, &json!({"do":"client-quit"}), t + sec(7));
+        assert!(reply.iter().any(|v| v["event"] == "client-quit"));
+        s.tick(t + sec(8));
+        assert!(!h.state().proxy);
+        assert_eq!(s.lock().effective_pin(), 0);
+        assert_eq!(s.state(), RadioState::Off);
+    }
+
+    #[test]
+    fn menu_rejects_wrong_pin_unusable_link_and_mid_backup_drift() {
+        for case in ["auto-149","2g","off-social","explicit-mismatch","no-bssid","no-link","busy","occupied","roam","not-personal"] {
+            let (s, h, t) = menu(44);
+            match case {
+                "auto-149" => h.state().current.as_mut().unwrap().channel = 149,
+                "2g" => h.state().current.as_mut().unwrap().channel = 6,
+                "off-social" => h.state().current.as_mut().unwrap().channel = 36,
+                "explicit-mismatch" => s.lock().config.pin_channel = 149,
+                "no-bssid" => h.state().current.as_mut().unwrap().bssid.clear(),
+                "no-link" => h.state().current = None,
+                "busy" => h.state().tap_busy = true,
+                "occupied" => h.state().after_backup = Some(|m| m.tap_busy = true),
+                "roam" => h.state().after_backup = Some(|m| m.current.as_mut().unwrap().channel = 149),
+                "not-personal" => h.state().current.as_mut().unwrap().security = "WPA3".into(),
+                _ => unreachable!(),
+            }
+            s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t);
+            s.tick(t);
+            assert_stopped(&s, &h, t, 0);
+            assert!(!s.lock().rt.follow_windows_channel, "{case}");
+        }
+    }
+
+    #[test]
+    fn rtl_unsupported_does_not_silently_fall_back_to_ondemand() {
+        let (s, h, t) = menu(44);
+        select(&s, &h, t, 44);
+        h.line("event: wifi-unsupported no-ccmp");
+        s.tick(t + sec(3));
+        s.dispatch(1, &json!({"do":"wake"}), t + sec(5));
+        assert_stopped(&s, &h, t + sec(6), 1);
+        assert_ne!(s.snapshot()["effectiveMode"], "ondemand");
+    }
+
+    #[test]
+    fn rtl_ondemand_switch_restores_native_before_reading_the_ap() {
+        let (s, h, t) = menu(44);
+        s.dispatch(1, &json!({"do":"mode","mode":"ondemand"}), t);
+        s.dispatch(1, &json!({"do":"wake"}), t);
+        s.tick(t);
+        h.line("ready on channel 149");
+        s.tick(t + sec(1));
+        assert!(h.state().proxy);
+        h.state().ops.clear();
+        s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t + sec(2));
+        s.tick(t + sec(2));
+        s.tick(t + sec(3));
+        h.ordered(&["vendor", "restore-wlan", "current", "backup", "link-only", "proxy", "radio"]);
+        assert_eq!(s.lock().effective_pin(), 44);
+    }
+
+    #[test]
+    fn linked_rtl_ignores_off_channel_scans_and_does_not_switch_aps() {
+        let (s, h, t) = menu(44);
+        select(&s, &h, t, 44);
+        for action in ["wifi-scan","wifi-auto","wifi-forget","wifi-connect"] {
+            let r = s.dispatch(2, &json!({"do":action,"ssid":"Other"}), t + sec(4));
+            if action == "wifi-connect" {
+                assert!(r.iter().any(|v| v["event"] == action && v["error"].as_str().is_some_and(|e| !e.is_empty())));
+            }
+            s.tick(t + sec(5));
+        }
+        assert!(!s.lock().scanning);
+        assert_eq!(s.snapshot()["ssid"], "Home");
+        assert_eq!(s.snapshot()["wifi"], "connected");
+        assert!(!h.state().ops.iter().any(|o| o.starts_with("scan")));
+        s.dispatch(2, &json!({"do":"wifi-disconnect"}), t + sec(6));
+        s.tick(t + sec(6));
+        assert!(!h.state().proxy);
+        assert_eq!(s.snapshot()["mode"], "off");
+    }
+
+    #[test]
+    fn preflight_leaves_the_windows_connection_alone() {
+        for case in [
+            "no-ap",
+            "wrong-channel",
+            "non-social-pin",
+            "driver",
+            "unsupported",
+            "manual",
+            "no-tap",
+            "wrong-tap",
+            "firmware",
+            "backup",
+            "user-off",
+            "access-denied",
+            "remembered",
+        ] {
+            let (s, h, t) = experiment(44);
+            match case {
+                "no-ap" => h.state().current = None,
+                "wrong-channel" => h.state().current.as_mut().unwrap().channel = 149,
+                "non-social-pin" => s.lock().config.pin_channel = 6,
+                "driver" => h.state().driver_problem = 10,
+                "unsupported" => h.state().current.as_mut().unwrap().passphrase = None,
+                "manual" => s.lock().rt.manual = true,
+                "user-off" => s.lock().rt.user_off = true,
+                "access-denied" => h.state().access_denied = true,
+                "remembered" => {
+                    s.lock().config.unsupported_networks.insert(
+                        "Home".into(),
+                        crate::config::UnsupportedNetwork {
+                            reason: "unsupported".into(),
+                            seen_utc: utc(now_ms()),
+                        },
+                    );
+                }
+                "no-tap" => h.state().no_tap = true,
+                "wrong-tap" => h.state().wrong_tap = true,
+                "firmware" => h.state().fail_firmware = true,
+                "backup" => h.state().fail_backup = true,
+                _ => unreachable!(),
+            }
+            request_concurrent(&s, t);
+            s.tick(t);
+            assert_stopped(&s, &h, t, 0);
+            let m = h.state();
+            assert_eq!(
+                m.ops.iter().any(|x| x == "backup"),
+                case == "backup",
+                "{case}"
+            );
+            assert!(
+                !m.ops.iter().any(|x| matches!(
+                    x.as_str(),
+                    "restore-wlan" | "sync-wake" | "restart" | "apply-ipv4" | "save-ipv4"
+                )),
+                "{case}: {:?}",
+                m.ops
+            );
+        }
+    }
+
+    #[test]
+    fn native_changes_during_backup_cancel_before_proxy() {
+        type Change = (&'static str, fn(&mut Sim));
+        let changes: &[Change] = &[
+            ("channel", |m| m.current.as_mut().unwrap().channel = 149),
+            ("disconnect", |m| m.current = None),
+            ("roam", |m| m.current.as_mut().unwrap().bssid = "02:00:00:00:00:02".into()),
+            ("ssid", |m| m.current.as_mut().unwrap().ssid = "Other".into()),
+            ("security", |m| m.current.as_mut().unwrap().security = "WPA3".into()),
+            ("access-denied", |m| m.access_denied = true),
+            ("code10", |m| m.driver_problem = 10),
+            ("adapter-recreated", |m| m.interface_id = Some(Uuid::from_u128(77))),
+            ("tap-removed", |m| m.no_tap = true),
+            ("tap-id-mismatch", |m| m.wrong_tap = true),
+            ("tap-replaced", |m| m.tap_id = Some(Uuid::from_u128(88))),
+        ];
+        for &(name, change) in changes {
+            let (s, h, t) = experiment(44);
+            h.state().after_backup = Some(change);
+            request_concurrent(&s, t);
+            s.tick(t);
+            {
+                let m = h.state();
+                assert!(m.ops.iter().any(|op| op == "backup"), "{name}");
+                assert!(!m.proxy, "{name}: {:?}", m.ops);
+            }
+            assert_stopped(&s, &h, t, 0);
+            s.shutdown();
+            let m = h.state();
+            assert!(!m.ops.iter().any(|op| matches!(op.as_str(),
+                "proxy" | "radio" | "restore-wlan" | "restore-ipv4" | "apply-ipv4" | "vendor"
+            )), "{name}: {:?}", m.ops);
+        }
+    }
+
+    #[test]
+    fn unchanged_personal_ap_is_rechecked_without_reloading_profiles() {
+        for channel in [44, 149] {
+            let (s, h, t) = experiment(channel);
+            h.state().current = Some(WlanNetwork {
+                ssid: "Home".into(),
+                bssid: "02:00:00:00:00:01".into(),
+                channel,
+                security: "WPA2-Personal".into(),
+                passphrase: Some("test-only".into()),
+                ..Default::default()
+            });
+            request_concurrent(&s, t);
+            s.tick(t);
+            h.ordered(&["tap", "backup", "find", "tap", "link-only", "proxy", "radio"]);
+            let m = h.state();
+            assert!(m.proxy && m.radio);
+            assert!(!m.ops.iter().any(|op| op == "profiles"));
+        }
+    }
+
+    #[test]
+    fn shutdown_does_not_restore_native_or_already_returned_card() {
+        for started in [false, true] {
+            let (s, h, t) = experiment(44);
+            h.state().no_tap = !started;
+            h.state().fail_radio = started;
+            request_concurrent(&s, t);
+            s.tick(t);
+            let attempts = usize::from(started);
+            assert_stopped(&s, &h, t, attempts);
+            s.shutdown();
+            let m = h.state();
+            for op in [
+                "vendor",
+                "restore-ipv4",
+                "restore-wlan",
+                "connect-default",
+                "sync-wake",
+            ] {
+                assert_eq!(
+                    m.ops.iter().filter(|v| *v == op).count(),
+                    attempts,
+                    "{op}: {:?}",
+                    m.ops
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn busy_vendor_driver_retries_only_the_hand_back() {
+        let (s, h, t) = experiment(149);
+        h.state().busy = true;
+        h.state().fail_radio = true;
+        request_concurrent(&s, t);
+        for dt in [0, 1, 2, 3, 8, 35, 300] {
+            s.tick(t + sec(dt));
+        }
+        assert_eq!(s.state(), RadioState::Error);
+        h.ordered(&[
+            "proxy",
+            "radio",
+            "release",
+            "vendor",
+            "vendor",
+            "restore-ipv4",
+            "connect-default",
+        ]);
+        let m = h.state();
+        assert!(!m.proxy && !m.radio);
+        for op in [
+            "proxy",
+            "radio",
+            "release",
+            "restore-ipv4",
+            "connect-default",
+        ] {
+            assert_eq!(
+                m.ops.iter().filter(|v| *v == op).count(),
+                1,
+                "{op}: {:?}",
+                m.ops
+            );
+        }
+    }
+
+    #[test]
+    fn failed_radio_returns_once_on_both_channels() {
+        for channel in [44, 149] {
+            let (s, h, t) = experiment(channel);
+            h.state().fail_radio = true;
+            request_concurrent(&s, t);
+            s.tick(t);
+            assert_stopped(&s, &h, t, 1);
+            {
+                let m = h.state();
+                let args = &m.last_launch.as_ref().unwrap().args;
+                assert_eq!(args[0], channel.to_string());
+                assert!(args.windows(2).any(|w| w == ["--sta-config", "sta.conf"]));
+            }
+            h.ordered(&[
+                "tap",
+                "backup",
+                "proxy",
+                "apply-ipv4",
+                "radio",
+                "release",
+                "vendor",
+                "restore-ipv4",
+                "restore-wlan",
+                "prefer Home",
+                "connect-default",
+            ]);
+        }
+    }
+
+    #[test]
+    fn exited_radio_does_not_retake_the_card() {
+        let (s, h, t) = experiment(44);
+        request_concurrent(&s, t);
+        s.tick(t);
+        assert!(h.state().proxy);
+        h.state().radio = false;
+        assert_stopped(&s, &h, t, 1);
+    }
+
+    // Simulate Ready/connected events without running a radio or opening a TAP.
+    fn running(connected: bool) -> (Supervisor, Arc<MockHardwareBackend>, Instant) {
+        let (s, h, t) = experiment(44);
+        request_concurrent(&s, t);
+        s.tick(t);
+        assert!(h.state().proxy);
+        h.state().awdl = true;
+        {
+            let mut inner = s.lock();
+            inner.state = RadioState::On;
+            inner.mode_changing = false;
+            if connected {
+                inner.wifi_state("connected", "", t);
+            }
+        }
+        s.tick(t);
+        (s, h, t)
+    }
+
+    #[test]
+    fn slow_start_still_gets_a_full_association_window() {
+        let (s, h, t) = experiment(149);
+        request_concurrent(&s, t);
+        s.tick(t);
+        s.tick(t + sec(32));
+        {
+            let mut inner = s.lock();
+            inner.state = RadioState::On;
+            inner.mode_changing = false;
+        }
+        s.tick(t + sec(33));
+        s.tick(t + sec(53));
+        assert!(h.state().proxy);
+        s.lock().wifi_state("connected", "", t + sec(53));
+        s.tick(t + sec(74));
+        assert_eq!(s.state(), RadioState::On);
+        h.ordered(&["ping", "dns"]);
+    }
+
+    #[test]
+    fn missing_gateway_returns_after_grace_without_rejoin() {
+        let (s, h, t) = running(true);
+        h.state().no_gateway = true;
+        for n in [20, 75, 91, 106, 121] {
+            s.tick(t + sec(n));
+            assert!(h.state().proxy);
+        }
+        s.tick(t + sec(136));
+        assert_stopped(&s, &h, t + sec(136), 1);
+        assert!(!h.state().ops.iter().any(|o| o == "rejoin"));
+    }
+
+    #[test]
+    fn never_answered_ping_is_not_a_disconnect() {
+        let (s, h, t) = running(true);
+        h.state().silent = true;
+        for dt in [20, 35, 50, 65, 80, 95, 110, 125, 140, 155, 300] {
+            s.tick(t + sec(dt));
+        }
+        assert_eq!(s.state(), RadioState::On);
+        assert!(h.state().proxy);
+        assert_eq!(s.lock().rt.failures, 0);
+        assert!(!h.state().ops.iter().any(|o| o == "rejoin"));
+    }
+
+    #[test]
+    fn previously_responsive_gateway_stops_answering() {
+        let (s, h, t) = running(true);
+        s.tick(t + sec(20));
+        h.state().silent = true;
+        for dt in [35, 50, 65, 80] {
+            s.tick(t + sec(dt));
+        }
+        assert_stopped(&s, &h, t + sec(80), 1);
+    }
+
+    #[test]
+    fn stalled_association_returns_instead_of_scanning() {
+        let (s, h, t) = running(false);
+        s.tick(t + sec(20));
+        assert!(h.state().proxy);
+        s.tick(t + sec(21));
+        assert_stopped(&s, &h, t + sec(21), 1);
+        assert!(!h.state().ops.iter().any(|o| o.starts_with("scan")));
+    }
+
+    #[test]
+    fn transient_gateway_loss_does_not_accumulate_across_success() {
+        let (s, h, t) = running(true);
+        for cycle in [20, 80] {
+            h.state().silent = false;
+            s.tick(t + sec(cycle));
+            assert_eq!(s.lock().rt.failures, 0);
+            h.state().silent = true;
+            for delay in [15, 30, 45] {
+                s.tick(t + sec(cycle + delay));
+            }
+            assert_eq!(s.lock().rt.failures, 3);
+        }
+        assert!(h.state().proxy);
+        assert_eq!(s.state(), RadioState::On);
+    }
+
+    #[test]
+    fn stale_tap_is_released_even_when_preflight_fails() {
+        let (s, h, t) = experiment(44);
+        s.lock().config.station_tap_id = Some(Uuid::from_u128(10));
+        h.state().current = None;
+        request_concurrent(&s, t);
+        s.tick(t);
+        s.tick(t + sec(1));
+        assert!(s.lock().config.station_tap_id.is_none());
+        let m = h.state();
+        assert_eq!(m.ops.iter().filter(|o| *o == "release").count(), 1);
+        assert!(!m.ops.iter().any(|o| o == "proxy" || o == "radio"));
+    }
+
+    #[test]
+    fn shutdown_rechecks_proxy_even_after_native_rejection() {
+        let (s, h, t) = experiment(44);
+        h.state().no_tap = true;
+        request_concurrent(&s, t);
+        s.tick(t);
+        assert_stopped(&s, &h, t, 0);
+        h.state().proxy = true;
+        s.shutdown();
+        h.ordered(&["vendor", "restore-ipv4"]);
+        assert!(!h.state().proxy);
+    }
+
+    #[test]
+    fn stale_proxy_still_needs_a_hand_back() {
+        let (s, h, t) = experiment(149);
+        h.state().proxy = true;
+        request_concurrent(&s, t);
+        s.tick(t);
+        s.tick(t + sec(1));
+        s.tick(t + sec(120));
+        h.ordered(&["vendor", "restore-ipv4"]);
+        let m = h.state();
+        assert!(!m.proxy && !m.ops.iter().any(|o| o == "proxy" || o == "radio"));
+    }
+}
+
 fn boot(s: &Supervisor, h: &MockHardwareBackend, t: Instant) {
     s.boot();
     s.tick(t);

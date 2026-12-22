@@ -35,6 +35,9 @@ impl SupervisorInner {
         selected.into_iter().map(|v| v.1).collect()
     }
     pub(super) fn scan(&mut self, ssid: &str, background: bool, now: Instant) {
+        if self.fixed_concurrent() {
+            return;
+        }
         if self.state != RadioState::On || self.mode_changing {
             self.rt.pending_scan = Some(ssid.into());
             return;
@@ -286,6 +289,12 @@ impl SupervisorInner {
     pub(super) fn wifi_state(&mut self, state: &str, reason: &str, now: Instant) {
         if state == "unsupported" {
             self.wifi_error = format!("unsupported-network:{reason}");
+            if self.fixed_concurrent() {
+                // Never silently change a request to stay online into an
+                // on-demand takeover that would disconnect the user's Wi-Fi.
+                self.fault("RTL8922AE cannot keep the current Wi-Fi connection".into(), now);
+                return;
+            }
             if !self.rt.manual
                 && !self.ssid.is_empty()
                 && self.effective_mode() == NetMode::Concurrent
@@ -369,9 +378,11 @@ impl Supervisor {
                     s.rt.answered.insert(ip);
                     s.rt.failures = 0;
                     if !s.rt.confirmed {
-                        let ssid = s.ssid.clone();
-                        let manual = s.rt.manual;
-                        s.rt.known.confirm_connection(&ssid, manual, now_ms());
+                        if !s.fixed_station_active() {
+                            let ssid = s.ssid.clone();
+                            let manual = s.rt.manual;
+                            s.rt.known.confirm_connection(&ssid, manual, now_ms());
+                        }
                         s.rt.confirmed = true
                     }
                 } else if !s.rt.answered.contains(&ip) {
@@ -383,6 +394,10 @@ impl Supervisor {
             s.rt.failures += 1;
             if s.rt.retained && s.rt.failures >= 4 {
                 s.stop()
+            } else if s.rt.failures >= 4 && s.fixed_station_active() {
+                // Prefer Windows recovery to rejoining/relaunching an experimental
+                // radio over and over while the host has no usable gateway.
+                s.fault("RTL8922AE Wi-Fi gateway unavailable".into(), now);
             } else if s.rt.failures == 4 {
                 s.note("the gateway does not answer; joining Wi-Fi again");
                 s.rt.commands.push_back("rejoin".into())

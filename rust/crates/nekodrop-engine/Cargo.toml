@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+rtw8922-sta = ["nekodrop-service/rtw8922-sta"]
+
 [dependencies]
 nekodrop-airdrop = { path = "../nekodrop-airdrop" }
 nekodrop-cli = { path = "../nekodrop-cli" }

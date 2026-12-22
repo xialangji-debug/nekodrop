@@ -48,13 +48,13 @@ impl Supervisor {
             )
         };
         let stopped = self.hw.stop(traits, false);
-        let reset = {
+        let (reset, already_native) = {
             let mut s = self.lock();
             s.rt.unclean |= !stopped && traits.finish_scan_before_stop;
             if s.rt.epoch != epoch {
                 return Ok(());
             }
-            s.rt.unclean
+            (s.rt.unclean, s.rt.vendor_returned && s.fixed_native_idle())
         };
         if let Some(id) = cfg.station_tap_id {
             match self.hw.release(id) {
@@ -66,7 +66,11 @@ impl Supervisor {
                 Err(e) => self.log(&e),
             }
         }
-        if let Some(c) = card.or_else(|| self.hw.find(None)) {
+        // Shutdown always queues a return. Do not replay a native preflight
+        // rejection or completed hand-back, but still recover a stale proxy.
+        if let Some(c) = card.or_else(|| self.hw.find(None)).filter(|c| {
+            !already_native || !c.profile.requires_fixed_station() || card::bound_to_proxy(c)
+        }) {
             let current = self.hw.find(Some(&c.instance_id));
             let ours = card::bound_to_proxy(&c)
                 || current.as_ref().is_some_and(card::bound_to_proxy)

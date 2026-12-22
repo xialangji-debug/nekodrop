@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// No device, network profile, TAP driver or real network is used here.
+#include "rtw_station.h"
+#include "wifi_sta.h"
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using Address = rtw89::MacAddress;
+using Bytes = std::vector<uint8_t>;
+using Result = Rtw8922a::TxResult;
+using State = WifiStation::State;
+#define CHECK(x) do { if (!(x)) throw std::runtime_error(std::string("line ")+std::to_string(__LINE__)+": " #x); } while (false)
+constexpr Address self{2,0,0,0,0,1}, ap{2,0,0,0,0,2}, other{2,0,0,0,0,3};
+constexpr Address phone{2,0,0,0,0,4}, awdl_mac{2,0,0,0,0,5};
+constexpr Address group{255,255,255,255,255,255};
+Bytes header(uint8_t fc, uint8_t flags, Address a1, Address a2, Address a3) {
+    Bytes b(24);
+    b[0] = fc; b[1] = flags;
+    std::copy(a1.begin(),a1.end(),b.begin()+4);
+    std::copy(a2.begin(),a2.end(),b.begin()+10);
+    std::copy(a3.begin(),a3.end(),b.begin()+16);
+    return b;
+}
+Bytes beacon(uint8_t primary, uint8_t center) {
+    auto b = header(0x80,0,group,ap,ap);
+    b.resize(36); b[32] = 100; b[34] = 1;
+    b.insert(b.end(), {0,3,'l','a','b', 1,3,0x8c,0x98,0xb0, 5,4,0,2,0,0,
+                       221,7,0,0x50,0xf2,2,0,1,0});
+    b.insert(b.end(), {45,26,2,0,0,255,255}); b.resize(b.size()+21);
+    b.insert(b.end(), {61,22,primary,1}); b.resize(b.size()+20);
+    b.insert(b.end(), {191,12,0,0,0,0,0xfa,0xff,0,0,0xfa,0xff,0,0,
+                       192,5,1,center,0,0xff,0xff});
+    return b;
+}
+Bytes auth(uint8_t status = 0) {
+    auto b = header(0xb0,0,self,ap,ap);
+    b.insert(b.end(), {0,0,2,0,status,0});
+    return b;
+}
+Bytes assoc(uint8_t status = 0, uint16_t aid = 0xc007) {
+    auto b = header(0x10,0,self,ap,ap);
+    b.insert(b.end(), {1,0,status,0,uint8_t(aid),uint8_t(aid >> 8)});
+    return b;
+}
+Bytes eth(Address dst, Address src) {
+    constexpr std::array<uint8_t,10> payload{0x88,0xb5,0,1,2,3,0xff,0,0,7}; // experimental EtherType
+    Bytes b(12+payload.size());
+    std::copy(dst.begin(),dst.end(),b.begin());
+    std::copy(src.begin(),src.end(),b.begin()+6);
+    std::copy(payload.begin(),payload.end(),b.begin()+12);
+    return b;
+}
+Bytes data(bool down) {
+    auto b = down ? header(8,2,self,ap,other) : header(8,1,ap,self,other);
+    b.insert(b.end(), {0xaa,0xaa,3,0,0,0,0x88,0xb5,0,1,2,3,0xff,0,0,7});
+    return b;
+}
+
+
+bool tap_up = false;
+Bytes tap_rx;
+} // namespace
+
+// Only the test executable supplies these definitions, so it does not pull
+// the OS TAP implementation from the radiocommon_sta static archive.
+TapAdapter::~TapAdapter() = default;
+bool TapAdapter::open(const std::string& wanted, std::string&) {
+    CHECK(wanted == "memory");
+    _name = wanted;
+    _mac = self;
+    return true;
+}
+bool TapAdapter::set_connected(bool up) { tap_up = up; return true; }
+bool TapAdapter::write_eth(const uint8_t *da, const uint8_t *sa, uint16_t type,
+                           const uint8_t *payload, size_t len) {
+    CHECK(tap_up);
+    tap_rx.assign(da, da + 6);
+    tap_rx.insert(tap_rx.end(), sa, sa + 6);
+    tap_rx.insert(tap_rx.end(), {uint8_t(type >> 8), uint8_t(type)});
+    tap_rx.insert(tap_rx.end(), payload, payload + len);
+    return true;
+}
+
+namespace {
+struct Command {
+    uint8_t cls, fn;
+    Bytes bytes;
+    uint32_t word(size_t n) const {
+        uint32_t v = 0;
+        for (size_t i = 0; i != 4; ++i) v |= uint32_t(bytes.at(4 * n + i)) << (8 * i);
+        return v;
+    }
+};
+struct Lab {
+    std::vector<Command> cmds;
+    std::vector<rtw89::mac::RegisterUpdate> ports;
+    std::vector<Bytes> sent;
+    size_t fail_cmd = 0, fail_port = 0, drains = 0;
+    bool idle_ok = true;
+    Result tx_result = Result::Submitted;
+    rtw89::Channel channel = *rtw89::make_channel(rtw89::Band::Ghz5,44,0,80);
+    RtwStation dev{RtwStation::Io{
+        [this](const rtw89::H2cCommand& c, std::string&) {
+            CHECK(c.category == 1);
+            cmds.push_back({c.cls, c.function, {c.payload.begin(), c.payload.end()}});
+            return cmds.size() != fail_cmd;
+        },
+        [this](rtw89::mac::RegisterUpdate u) {
+            CHECK(u.address == rtw89_regs::R_BE_PORT_CFG_P0 + 0x40 && u.mask == 0xc1c);
+            ports.push_back(u);
+            return ports.size() != fail_port;
+        },
+        [this]() { ++drains; return idle_ok; },
+        [this](std::span<const uint8_t> f) {
+            auto info = rtw89::build_tx_mpdu_desc(f,rtw89::HwRateV1::Ofdm6,0,false);
+            CHECK(info.has_value());
+            RtwStation::select_tx_identity(*info);
+            CHECK(info->mac_id == 2 && info->port == 1 && !info->agg_en && !info->no_ack);
+            sent.emplace_back(f.begin(), f.end());
+            return tx_result;
+        },
+        [this]() { return channel; }, []() { return awdl_mac; }
+    }};
+    StaParams p{};
+    Lab() {
+        std::copy(self.begin(), self.end(), p.addr);
+        std::copy(ap.begin(), ap.end(), p.bssid);
+        p.channel = 44;
+    }
+    void join() {
+        CHECK(dev.sta_join(p));
+        p.width = 80;
+        dev.sta_join_update(p);
+    }
+    void connect() { join(); CHECK(dev.sta_associated(7,2)); }
+    void released() {
+        const size_t n = cmds.size();
+        CHECK(n >= 3 && drains == 1);
+        const auto& down = cmds[n-3];
+        CHECK(down.cls == 8 && down.fn == 0 && (down.word(0) & 0x1ff) == 0x102);
+        const auto& clear = cmds[n-2];
+        CHECK(clear.cls == 6 && clear.fn == 0 && (clear.word(1) & 255) == 2);
+        CHECK(!(clear.word(2) & 1) && !(clear.word(13) & 1) && !(clear.word(9) & 4095));
+        CHECK((clear.word(12) & 255) == 1);
+        const auto& remove = cmds[n-1];
+        CHECK(remove.cls == 8 && remove.fn == 4 && (remove.word(0) & 0x4ff) == 0x402);
+        CHECK(ports.empty() || !ports.back().value);
+        const auto m = ports.size();
+        dev.sta_leave();
+        CHECK(cmds.size() == n && ports.size() == m && drains == 1);
+    }
+};
+void identities() {
+    Lab l;
+    l.connect();
+    CHECK(l.cmds.size() == 9 && l.ports.size() == 2);
+    CHECK(l.ports[0].value == 4 && l.ports[1].value == 0x81c);
+    const auto& w = l.cmds[0];
+    CHECK(w.cls == 9 && w.fn == 0x28 && w.word(4) == 4 && w.word(12) == 4);
+    const auto& role = l.cmds[1];
+    CHECK(role.cls == 8 && role.fn == 4 && (role.word(0) & 0x4ff) == 2 && (role.word(0) >> 19 & 7) == 1);
+    CHECK(l.cmds[3].cls == 5 && l.cmds[3].fn == 12 && (l.cmds[3].word(0) & 127) == 2);
+    for (unsigned aid : {0u, 7u}) {
+        const auto& cmac = l.cmds[aid ? 6 : 2];
+        const auto& join = l.cmds[aid ? 7 : 4];
+        const auto& cam = l.cmds[aid ? 8 : 5];
+        CHECK(cmac.cls == 5 && cmac.fn == 0x11 && (cmac.word(0) & 127) == 2);
+        CHECK((cmac.word(5) & 7) == 1 && (cmac.word(7) & 0x80000fff) == (0x80000000 | aid));
+        CHECK(join.cls == 8 && join.fn == 0 && (join.word(0) & 255) == 2);
+        CHECK((join.word(0) >> 21 & 7) == 1 && (join.word(0) >> 8 & 1) == !aid);
+        CHECK((join.word(0) >> 24 & 3) == (aid ? 2 : 0));
+        CHECK(cam.cls == 6 && cam.fn == 0 && (cam.word(1) & 255) == 2);
+        CHECK((cam.word(2) & 7) == (aid ? 5 : 1) && (cam.word(3) & 63) == 1);
+        CHECK((cam.word(8) & 0x3fff) == 0x902 && (cam.word(9) & 4095) == aid);
+        CHECK((cam.word(12) & 255) == 1 && (cam.word(13) & 1));
+    }
+    const auto f = data(false);
+    auto d = rtw89::build_tx_mpdu_desc(f,rtw89::HwRateV1::Ofdm6,0,false);
+    CHECK(d && d->mac_id == 0 && d->port == 0);
+    RtwStation::select_tx_identity(*d);
+    std::array<uint8_t,128> b{};
+    rtw89::fill_txdesc_v2(*d,b.data());
+    CHECK(b[11] == 2 && (b[sizeof(rtw89::TxWdBodyV2)] & 0x70) == 0x10);
+    l.dev.sta_leave();
+    l.released();
+}
+void faults() {
+    // Each firmware command, each port write and the TX idle fence fail once.
+    for (size_t i=1; i<=16; ++i) {
+        Lab l;
+        if (i <= 12) l.fail_cmd = i;
+        else if (i <= 15) l.fail_port = i - 12;
+        else l.idle_ok = false;
+        const bool first = l.dev.sta_join(l.p);
+        CHECK(first == (i > 6 && i != 13));
+        if (first) {
+            l.p.width = 80;
+            l.dev.sta_join_update(l.p);
+            CHECK(l.dev.sta_associated(7,2) == (i > 9 && i != 14));
+        }
+        l.dev.sta_leave();
+        CHECK(l.dev.fatal() && !l.dev.sta_join(l.p));
+        if (i == 1) CHECK(l.cmds.size() == 1 && l.ports.empty());
+        else l.released();
+    }
+}
+void restrictions() {
+    Lab l;
+    CHECK(l.dev.conflicts(group));
+    for (const auto& a : {ap,awdl_mac,group,Address{}}) {
+        auto p = l.p;
+        std::copy(a.begin(), a.end(), p.addr);
+        CHECK(!l.dev.sta_join(p));
+    }
+    l.p.channel = 36;
+    l.channel = *rtw89::make_channel(rtw89::Band::Ghz5,36,0,80);
+    CHECK(!l.dev.sta_join(l.p));
+    l.p.channel = 149;
+    CHECK(!l.dev.sta_join(l.p) && l.cmds.empty());
+    l.channel = *rtw89::make_channel(rtw89::Band::Ghz5,149,0,80);
+    l.connect();
+    CHECK(l.dev.conflicts(ap) && l.dev.conflicts(self) && !l.dev.conflicts(awdl_mac));
+    CHECK(!l.dev.sta_set_mfp(true) && !l.dev.sta_add_rx_ba(0,0,64));
+    l.dev.sta_leave();
+    for (int i=0; i<7; ++i) {
+        Lab bad;
+        CHECK(bad.dev.sta_join(bad.p));
+        bad.p.width = i == 0 ? 20 : 80;
+        if (i == 1) bad.p.he = true;
+        if (i == 2) bad.p.addr[5] = 8;
+        if (i == 3) bad.p.bssid[5] = 8;
+        if (i == 4) ++bad.channel.center;
+        bad.dev.sta_join_update(bad.p);
+        CHECK(!bad.dev.sta_associated(i == 5 ? 0 : i == 6 ? 2008 : 7, 2));
+        bad.released();
+    }
+}
+void separation() {
+    Lab l;
+    l.connect();
+    auto& d = l.dev;
+    CHECK(!d.capture(header(8,0,awdl_mac,phone,rtw89::kAwdlBssid),-10));
+    CHECK(!d.capture(header(0x94,0,awdl_mac,phone,ap),-10));
+    CHECK(d.capture(header(8,2,other,ap,phone),-10));
+    CHECK(d.capture(header(8,2,self,other,phone),-10));
+    CHECK(d.capture(data(false),-10));
+    auto down = data(true);
+    CHECK(d.capture(down,-42));
+    down.clear();
+    CHECK(d.capture(header(8,2,group,ap,phone),-40));
+    unsigned n = 0;
+    d.drain([&](const RxFrame& r) {
+        if (++n == 1) CHECK(r.dbm == -42 && Bytes(r.data,r.data+r.len) == data(true));
+        else CHECK(r.data[4] == 255);
+    });
+    CHECK(n == 2);
+    for (int i=0; i!=260; ++i) CHECK(d.capture(data(true),-42));
+    n = 0;
+    d.drain([&](const RxFrame&) { ++n; });
+    CHECK(n == 256);
+    CHECK(d.capture(data(true),-42));
+    d.sta_leave();
+    l.connect();
+    d.drain([](const RxFrame&) { CHECK(false); });
+    const auto up = data(false);
+    l.tx_result = Result::Busy;
+    CHECK(d.sta_transmit(up.data(),up.size(),{},false) < 0 && !d.fatal());
+    l.tx_result = Result::Failed;
+    CHECK(d.sta_transmit(up.data(),up.size(),{},false) < 0 && d.fatal());
+    d.sta_leave();
+}
+void wait_rx() {
+    Lab l;
+    l.connect();
+    DeferredAwdl q;
+    auto packet = header(8,0,awdl_mac,phone,rtw89::kAwdlBssid);
+    packet.resize(packet.size()+4); // FCS
+    const auto original = packet;
+    rtw89::RxDescInfo d{};
+    d.pkt_size = static_cast<uint16_t>(packet.size());
+    d.pkt_type = static_cast<uint8_t>(rtw89::RxPktType::Wifi);
+    d.seq = 8;
+    CHECK(!q.capture(l.dev,false,packet,d));
+    d.crc32_err = true;
+    CHECK(!q.capture(l.dev,true,packet,d));
+    d.crc32_err = false;
+    CHECK(!q.capture(l.dev,true,Bytes(18),d));
+    CHECK(q.capture(l.dev,true,packet,d));
+    packet.clear();
+    d.seq = 12;
+    unsigned n = 0;
+    q.replay([&](auto raw, const auto& desc) {
+        CHECK(++n == 1 && desc.seq == 8 && Bytes(raw.begin(),raw.end()) == original);
+        CHECK(q.capture(l.dev,true,original,d));
+    });
+    CHECK(n == 1);
+    q.replay([&](auto, const auto& desc) { CHECK(++n == 2 && desc.seq == 12); });
+    CHECK(n == 2);
+    for (int i=0; i<128; ++i) CHECK(q.capture(l.dev,true,original,d));
+    CHECK(!q.capture(l.dev,true,original,d));
+    auto down = data(true);
+    down.resize(down.size()+4);
+    d.pkt_size = static_cast<uint16_t>(down.size());
+    CHECK(!q.capture(l.dev,true,down,d));
+    l.dev.drain([&](const RxFrame& r) { CHECK(++n == 3 && Bytes(r.data,r.data+r.len) == data(true)); });
+    q.discard(); // session, address or filter changed
+    q.replay([&](auto, const auto&) { ++n; });
+    CHECK(n == 3);
+}
+void protected_data() {
+    Lab l;
+    l.connect();
+    auto& d = l.dev;
+    const uint8_t key[16]{1,2,3,4}; // deterministic fixture, not a network secret
+    ccmp::Key peer;
+    const auto up = data(false);
+    CHECK(d.sta_transmit(up.data(),up.size(),{},true) < 0);
+    CHECK(peer.set(key) && d.sta_set_key(false,0,key) && d.sta_set_key(true,1,key));
+    CHECK(!d.sta_set_key(false,1,key) && !d.sta_set_key(true,4,key));
+    CHECK(d.sta_transmit(up.data(),up.size(),{},true) == 0);
+    Bytes opened;
+    const auto& tx = l.sent.back();
+    CHECK(peer.open(tx.data(),tx.size(),opened));
+    CHECK(std::equal(up.begin()+24,up.end(),opened.begin()+32,opened.end()));
+    unsigned n = 0;
+    for (unsigned k : {0u,1u}) {
+        auto down = data(true);
+        if (k) std::copy(group.begin(),group.end(),down.begin()+4);
+        Bytes frame;
+        CHECK(peer.seal(down.data(),down.size(),1,k,frame));
+        auto damaged = frame;
+        damaged.back() ^= 1;
+        CHECK(d.capture(damaged,-42) && d.capture(frame,-42) && d.capture(frame,-42));
+        d.drain([&](const RxFrame& r){
+            ++n;
+            CHECK(r.mic_stripped && r.status == (kStaRxDecDone | kStaRxMicOk));
+            CHECK(std::equal(down.begin()+24,down.end(),r.data+32,r.data+r.len));
+        });
+        CHECK(n == 1 + k);
+        CHECK(d.sta_set_key(k != 0,k,key));
+        CHECK(d.capture(frame,-42));
+        d.drain([](const RxFrame&){ CHECK(false); });
+    }
+    d.sta_leave();
+    l.connect();
+    CHECK(d.sta_transmit(up.data(),up.size(),{},true) < 0);
+    d.sta_leave();
+}
+void common_station(uint8_t primary, uint8_t center) {
+    Lab l;
+    tap_rx.clear();
+    l.channel = *rtw89::make_channel(rtw89::Band::Ghz5, primary, 0, 80);
+    CHECK(l.channel.center == center);
+    StaConfig cfg;
+    cfg.ssid = "lab"; cfg.open = true; cfg.channel = primary;
+    cfg.tap = "memory"; cfg.block_ack = false;
+    std::copy(ap.begin(),ap.end(),cfg.bssid);
+    WifiStation sta(l.dev, [](const std::string&) {});
+    auto feed = [&](const Bytes& frame) {
+        CHECK(l.dev.capture(frame,-42));
+        l.dev.drain([&](const RxFrame& r){ CHECK(sta.owns(r)); sta.on_frame(r); });
+    };
+    std::string error;
+    CHECK(sta.start(cfg,error));
+    sta.tick(1000000);
+    CHECK(sta.state() == State::Listening && !tap_up);
+    feed(beacon(primary,center));
+    sta.tick(1001000); sta.tick(1002000);
+    CHECK(sta.state() == State::Authenticating && !l.sent.empty() && l.sent.back()[0] == 0xb0);
+    feed(auth());
+    sta.tick(1003000);
+    CHECK(sta.state() == State::Associating && l.sent.back()[0] == 0);
+    feed(assoc());
+    CHECK(sta.state() == State::Running && tap_up && l.dev.sta_params().width == 80);
+    CHECK(l.dev.sta_params().channel == primary);
+    CHECK((l.cmds.at(8).word(9) & 4095) == 7); // raw AID was 0xc007
+    feed(data(true));
+    CHECK(tap_rx == eth(self,other));
+    const auto tx = eth(other,self);
+    const auto before = l.sent.size();
+    sta.on_ethernet(tx.data(),tx.size());
+    CHECK(l.sent.size() == before+1 && (l.sent.back()[1] & 3) == 1);
+    CHECK(std::equal(tx.begin()+12,tx.end(),l.sent.back().end()-(tx.size()-12)));
+    sta.stop();
+    CHECK(!tap_up && !l.dev.fatal());
+    l.released();
+}
+} // namespace
+int main() {
+    try {
+        identities(); std::cout << "PASS firmware identity and descriptor layout\n";
+        faults(); std::cout << "PASS 16 failure and cleanup paths\n";
+        restrictions(); std::cout << "PASS channel, address and association guards\n";
+        separation(); std::cout << "PASS RX separation, queue bound, rejoin and TX failures\n";
+        wait_rx(); std::cout << "PASS firmware wait mixed RX, deferred ownership, bounds and discard\n";
+        protected_data(); std::cout << "PASS shared CCMP data, integrity and duplicate rejection\n";
+        common_station(44,42);
+        common_station(149,155);
+        std::cout << "PASS shared WifiStation, simulated AP (44/149) and in-memory TAP\n";
+    } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+}

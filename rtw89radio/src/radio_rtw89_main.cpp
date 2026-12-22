@@ -12,6 +12,10 @@
 #include "rtw89_awdl_ba.h"
 #include "rtw89_radiotap.h"
 #include "rx_ba_reorder.h"
+#ifdef RTW89_EXPERIMENTAL_STA
+#include "rtw_station.h"
+#include "wifi_sta.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -22,6 +26,7 @@
 #include <deque>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
@@ -32,6 +37,26 @@
 namespace {
 
 std::atomic<bool> g_stop{false};
+#ifdef RTW89_EXPERIMENTAL_STA
+std::atomic<bool> g_rejoin{false};
+
+// This experiment accepts only the standard service data directory. The
+// service creates a private run directory and also cleans up on failed starts.
+bool service_config_path(const std::filesystem::path& path) {
+    std::array<wchar_t, MAX_PATH> root{};
+    const auto n = GetEnvironmentVariableW(L"ProgramData", root.data(), static_cast<DWORD>(root.size()));
+    if (!n || n >= root.size()) return false;
+    const std::filesystem::path base(root.data());
+    if (!base.is_absolute() || path != base / L"nekodrop" / L"run" / L"sta.conf") return false;
+    for (auto part = path;; part = part.parent_path()) {
+        const auto attrs = GetFileAttributesW(part.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        if (part == path && (attrs & FILE_ATTRIBUTE_DIRECTORY)) return false;
+        if (part == base) return true;
+        if (part == part.root_path()) return false;
+    }
+}
+#endif
 
 bool service_stdin_available() {
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -61,6 +86,9 @@ void read_service_stdin() {
             std::string line = pending.substr(0, end);
             pending.erase(0, end + 1);
             if (!line.empty() && line.back() == '\r') line.pop_back();
+#ifdef RTW89_EXPERIMENTAL_STA
+            if (line == "rejoin") g_rejoin.store(true);
+#endif
             if (line == "quit") {
                 g_stop.store(true);
                 return;
@@ -173,6 +201,12 @@ std::string mac_string(const rtw89::MacAddress& mac) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (argc == 2 && std::string_view(argv[1]) == "--station-capability") {
+        std::puts("rtw8922-sta-v1");
+        return 0;
+    }
+#endif
     if (argc < 2) {
         std::fputs("usage: nekodrop-radio-rtw89 <channel> [--width 20|40|80] [--country XX] "
                    "[--fw-dir DIR] [--aggregate] [--no-tx-amsdu] [--no-rx-block-ack]\n",
@@ -192,6 +226,10 @@ int main(int argc, char** argv) {
     bool aggregate = true;
     bool tx_amsdu = true;
     bool rx_block_ack = true;
+#ifdef RTW89_EXPERIMENTAL_STA
+    std::optional<std::string> sta_path;
+    StaConfig sta_cfg;
+#endif
     std::filesystem::path fw_dir_arg;
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -216,6 +254,10 @@ int main(int argc, char** argv) {
             tx_amsdu = false;
         } else if (arg == "--no-rx-block-ack") {
             rx_block_ack = false;
+#ifdef RTW89_EXPERIMENTAL_STA
+        } else if (arg == "--sta-config" && i + 1 < argc && !sta_path) {
+            sta_path = argv[++i];
+#endif
         } else if (arg == "--fw-dir" && i + 1 < argc) {
             fw_dir_arg = argv[++i];
         } else {
@@ -231,15 +273,51 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (sta_path) {
+        // Only consume the service's ephemeral run/sta.conf, never an arbitrary
+        // user-supplied config. Reject unsupported setups before device.attach.
+        const std::filesystem::path path(*sta_path);
+        if (!service_config_path(path)) {
+            log_line("station: expected the service's run/sta.conf");
+            return 2;
+        }
+        std::string error;
+        const bool loaded = sta_cfg.load(*sta_path, error);
+        if (!loaded || !DeleteFileW(path.c_str()) || sta_cfg.tap.empty() || band != rtw89::Band::Ghz5 ||
+            (initial_ch != 44 && initial_ch != 149) || sta_cfg.channel != initial_ch ||
+            sta_cfg.max_width < static_cast<unsigned>(width)) {
+            log_line("station: need a private config, a dedicated TAP and the same fixed 5 GHz channel");
+            log_line("event: wifi failed");
+            return 2;
+        }
+        sta_cfg.max_width = width;
+        sta_cfg.he = false;
+        sta_cfg.block_ack = false;
+        sta_cfg.tap_writers = 0;
+    }
+#endif
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
     const bool hires = timeBeginPeriod(1) == TIMERR_NOERROR;
 
     Rtw8922a device([](const std::string& s) { log_line(s); });
+#ifdef RTW89_EXPERIMENTAL_STA
+    RtwStation adapter(device);
+    DeferredAwdl deferred;
+    std::unique_ptr<WifiStation> sta;
+    WifiStation::State published = WifiStation::State::Idle;
+    uint64_t join_since = 0;
+#endif
     std::thread service_reader;
     if (service_stdin_available()) service_reader = std::thread(read_service_stdin);
     auto shutdown = [&](bool failed) {
         g_stop.store(true);
         if (service_reader.joinable()) service_reader.join();
+#ifdef RTW89_EXPERIMENTAL_STA
+        device.set_station_rx({});
+        if (sta) sta->stop();
+        if (adapter.fatal()) failed = true;
+#endif
         std::string close_error;
         if (!device.close(close_error)) {
             log_line("cleanup failed: " + close_error);
@@ -290,6 +368,29 @@ int main(int argc, char** argv) {
     rtw89::MacAddress own_mac = device.mac_address();
     rtw89::MacAddress bssid_filter{};
     bool filter_active = false;
+    bool client_address_set = false;
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (sta_path) {
+        // The station may keep the Windows MAC. Reserve a local AWDL address
+        // while waiting for awdld's SET_ADDRESS, and use the normal AWDL filter.
+        own_mac[0] = static_cast<uint8_t>((own_mac[0] | 2u) & 0xfeu);
+        own_mac[5] ^= 0x80;
+        if (!device.set_mac_address(own_mac, err)) {
+            log_line("event: wifi failed");
+            return shutdown(true);
+        }
+        sta = std::make_unique<WifiStation>(adapter, log_line);
+        device.set_station_rx([&](auto raw, const auto& d) {
+            deferred.capture(adapter, client_address_set, raw, d);
+        });
+        if (!sta->start(sta_cfg, err)) {
+            log_line("station: start failed");
+            log_line("event: wifi failed");
+            return shutdown(true);
+        }
+        join_since = now_us();
+    }
+#endif
 
     log_line("event: channel " + std::to_string(active_ch) + " active");
     log_line("ready on channel " + std::to_string(active_ch) + ", waiting for a client");
@@ -360,7 +461,6 @@ int main(int argc, char** argv) {
     auto last_report = std::chrono::steady_clock::now();
     uint64_t last_bulk_report = 0;
     uint64_t session = 0;
-    bool client_address_set = false;
     bool failed = false;
     std::optional<rtw89::AwdlBaTx> ba;
     mtk::RxBaReorder rx_reorder;
@@ -402,6 +502,9 @@ int main(int argc, char** argv) {
             local_q.swap(cmds);
         }
         if (session_changed) {
+#ifdef RTW89_EXPERIMENTAL_STA
+            deferred.discard();
+#endif
             reset_rx_ba();
             ba.reset();
             ba_schedule.reset();
@@ -422,6 +525,13 @@ int main(int argc, char** argv) {
                 const int next_ch = c.payload[0];
                 // A zero AWDL schedule entry is idle, so stay on the current channel.
                 if (next_ch != 0 && next_ch != active_ch) {
+#ifdef RTW89_EXPERIMENTAL_STA
+                    if (sta) {
+                        log_line("station: refusing off-channel AWDL request");
+                        failed = true;
+                        break;
+                    }
+#endif
                     const int next_w = next_ch <= 13 ? 20 : width_5ghz;
                     const auto next_b = next_ch <= 13 ? rtw89::Band::Ghz2 : rtw89::Band::Ghz5;
                     if (const auto ch_obj = rtw89::make_channel(next_b, next_ch, 0, next_w)) {
@@ -450,11 +560,21 @@ int main(int argc, char** argv) {
             } else if (c.type == RADIO_LINK_SET_ADDRESS && c.payload.size() == own_mac.size()) {
                 rtw89::MacAddress mac;
                 std::ranges::copy(c.payload, mac.begin());
+#ifdef RTW89_EXPERIMENTAL_STA
+                if (sta && adapter.conflicts(mac)) {
+                    log_line("station: conflicting AWDL address");
+                    failed = true;
+                    break;
+                }
+#endif
                 if (!device.set_mac_address(mac, err)) {
                     log_line("set_mac_address failed: " + err);
                     failed = true;
                     break;
                 }
+#ifdef RTW89_EXPERIMENTAL_STA
+                deferred.discard();
+#endif
                 own_mac = mac;
                 ba.reset();
                 ba_payload_frames = 0;
@@ -463,6 +583,9 @@ int main(int argc, char** argv) {
                 client_address_set = true;
                 log_line("address set to " + mac_string(own_mac));
             } else if (c.type == RADIO_LINK_SET_BSSID_FILTER && c.payload.size() == bssid_filter.size()) {
+#ifdef RTW89_EXPERIMENTAL_STA
+                deferred.discard();
+#endif
                 std::ranges::copy(c.payload, bssid_filter.begin());
                 filter_active = std::any_of(bssid_filter.begin(), bssid_filter.end(),
                                             [](uint8_t b) { return b != 0; });
@@ -626,7 +749,7 @@ int main(int argc, char** argv) {
         rx_batch.clear();
         uint64_t got = 0;
         bool country_confirmed = false;
-        const bool ok = device.poll_raw(
+        const Rtw8922a::RawRxHandler receive =
             [&](std::span<const uint8_t> raw, const rtw89::RxDescInfo& desc) {
                 ++got;
                 if (desc.crc32_err) { ++rx_crc; return; }
@@ -634,6 +757,13 @@ int main(int argc, char** argv) {
                 if (desc.hdr_cnv_size) { ++rx_converted; return; }
                 const auto f = rtw89::radiotap::strip_fcs(raw, true);
                 if (f.size() < 10) return;
+#ifdef RTW89_EXPERIMENTAL_STA
+                if (sta) {
+                    const int dbm = desc.rssi > 1 && (desc.rssi >> 2) <= 110
+                        ? static_cast<int>(desc.rssi >> 2) - 110 : -127;
+                    if (adapter.capture(f, static_cast<int8_t>(dbm))) return;
+                }
+#endif
                 if (ba && ba->active() && f.size() >= 16 && f[0] == 0x94 &&
                     std::memcmp(f.data() + 4, own_mac.data(), own_mac.size()) == 0 &&
                     std::memcmp(f.data() + 10, ba->peer().data(), ba->peer().size()) == 0)
@@ -828,13 +958,51 @@ int main(int argc, char** argv) {
                 // Owl decodes A-MSDUs and uses each subframe's source and destination.
                 rtw89::radiotap::append_rx_wire(f, static_cast<int8_t>(std::clamp(dbm, -110, 0)),
                                                active_ch, rx_batch);
-            },
-            err);
+            };
+#ifdef RTW89_EXPERIMENTAL_STA
+        if (sta && client_address_set) deferred.replay(receive);
+#endif
+        const bool ok = device.poll_raw(receive, err);
         if (!ok) {
             log_line("poll_raw failed: " + err);
             failed = true;
             break;
         }
+#ifdef RTW89_EXPERIMENTAL_STA
+        if (sta) {
+            if (g_rejoin.exchange(false)) sta->rejoin("gateway not responding");
+            const uint64_t t = now_us();
+            sta->tick(t);
+            adapter.drain([&](const RxFrame& rx) { if (sta->owns(rx)) sta->on_frame(rx); });
+            if (published != sta->state()) {
+                published = sta->state();
+                if (!sta->unsupported().empty()) log_line("event: wifi-unsupported " + sta->unsupported());
+                log_line(std::string("event: wifi ") + sta->state_name());
+            }
+            if (published == WifiStation::State::Running) join_since = t;
+            if (adapter.fatal() || !sta->unsupported().empty() || t - join_since > 15000000) {
+                log_line("station: aborting failed or timed-out session");
+                failed = true;
+                break;
+            }
+            std::vector<uint8_t> frame;
+            while (sta->take_addba(frame)) {
+                if (frame.size() >= 2) adapter.sta_transmit(frame.data(), frame.size(), {}, (frame[1] & 0x40) != 0);
+            }
+            // TAP read(0) leaves the overlapped read pending. Bound the work
+            // here instead of a second queue or a thread that outlives stop().
+            for (unsigned i = 0; i < 32 && published == WifiStation::State::Running; ++i) {
+                if (!sta->tap().read(frame, 0)) {
+                    log_line("station: TAP read failed");
+                    failed = true;
+                    break;
+                }
+                if (frame.empty()) break;
+                sta->on_ethernet(frame.data(), frame.size());
+            }
+            if (failed || adapter.fatal()) { failed = true; break; }
+        }
+#endif
         if (rx_block_ack) {
             const auto emit_reordered = [&](const uint8_t* d, size_t n, uint8_t ch, int8_t dbm) {
                 if (client_address_set)

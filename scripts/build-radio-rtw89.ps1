@@ -1,6 +1,7 @@
 # Builds the Realtek RTL8922AE probe, radio daemon and offline self-test
 # into build\rtw89radio, then stages the firmware and its license.
 # Links statically against the MSVC runtime (/MT).
+param([switch]$Rtw8922Sta)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\toolchain.ps1"
 
@@ -23,6 +24,7 @@ $build = Join-Path $repo 'build\rtw89radio'
 & $tools.CMake -S $src -B $build -G Ninja `
   "-DCMAKE_MAKE_PROGRAM=$($tools.Ninja)" `
   "-DCMAKE_CXX_COMPILER=$($tools.Cl)" `
+  "-DRTW89_EXPERIMENTAL_STA:BOOL=$($Rtw8922Sta.IsPresent)" `
   -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
@@ -34,6 +36,11 @@ $selftest = Join-Path $build 'rtw89_selftest.exe'
 if (-not (Test-Path $selftest)) { throw "expected self-test missing: $selftest" }
 & $selftest --fw-dir $fwSource
 if ($LASTEXITCODE -ne 0) { throw 'rtw89 self-test failed' }
+
+if ($Rtw8922Sta) {
+  & (Join-Path $build 'rtw89_sta_selftest.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'rtw89 station self-test failed' }
+}
 
 $probe = Join-Path $build 'rtw89probe.exe'
 if (-not (Test-Path $probe)) { throw "expected probe missing: $probe" }

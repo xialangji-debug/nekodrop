@@ -105,7 +105,15 @@ public:
     enum class TxPublish { Immediate, BatchData };
     // AdaptiveBulk is deliberately separate from batching: callers must opt
     // into rate changes independently of the existing producer batching.
-    enum class TxRatePolicy { Fixed, AdaptiveBulk, AggregateBulk };
+    enum class TxRatePolicy {
+        Fixed, AdaptiveBulk, AggregateBulk,
+#ifdef RTW89_EXPERIMENTAL_STA
+        Station,
+#endif
+    };
+#ifdef RTW89_EXPERIMENTAL_STA
+    void set_station_rx(RawRxHandler handler) { station_rx_ = std::move(handler); }
+#endif
     explicit Rtw8922a(Logger logger);
     ~Rtw8922a();
 
@@ -149,6 +157,10 @@ public:
     void close();
 
 private:
+#ifdef RTW89_EXPERIMENTAL_STA
+    friend class RtwStation;
+    RawRxHandler station_rx_;
+#endif
     static constexpr uint16_t ring_size = rtw89::TxReleaseTracker::ring_size;
     static constexpr size_t txwd_slot_stride = 128;
     static_assert(DmaPool::kPageBytes % txwd_slot_stride == 0);

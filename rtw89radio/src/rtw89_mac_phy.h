@@ -92,7 +92,7 @@ constexpr RegisterUpdate protocol_response_rates(uint8_t cv) {
                  : RegisterUpdate{rtw89_regs::R_BE_PTCL_RRSR1, ~0x1fcfu, 0};
 }
 
-enum class NetType : uint8_t { NoLink = 0, AdHoc = 1 };
+enum class NetType : uint8_t { NoLink = 0, AdHoc = 1, Infra = 2 };
 enum class RxFilter { Default, Monitor, Directed, Awdl };
 
 constexpr RegisterUpdate port0_config(NetType net_type) {

@@ -30,6 +30,7 @@ struct CardInfo {
    * AWDL listener's MAC 0 exists, so this card creates PHY 0 at start-up and
    * the rest of the listener after the station associates (docs/BE200.md §6). */
   bool late_listener = false;
+  bool wait_for_awdl_address = false; /* BE200, and BE201 on Arrow Lake: see IwxDevice::set_address. */
   /* VHT80 with one spatial stream only. The Sc/WH firmware (BE211) asserts on
    * the first VHT80 2SS data frame (LMAC ADVANCED_SYSASSERT, data1 = that
    * frame's rate, 0x0011d317), so the AWDL rate ladder stays at 1SS there.
@@ -196,6 +197,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
        * listener until after the Wi-Fi station associates so LINK_CONFIG does
        * not hit LMAC ADVANCED_SYSASSERT in Concurrent mode. */
       c.late_listener = true;
+      c.wait_for_awdl_address = true; /* association came 0.15 s before the address (#617) */
       c.mld_tx_agg = true; /* experimental: the BE211's A-MPDU send path (#477) */
       c.mld_agg_keep_session = true;
     } else {
@@ -256,6 +258,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
       c.name = "Intel(R) Wi-Fi 7 BE201 320MHz";
       c.tested = false;
       c.late_listener = true;
+      c.wait_for_awdl_address = device == 0x7740;
       c.known = true;
       return c;
     }

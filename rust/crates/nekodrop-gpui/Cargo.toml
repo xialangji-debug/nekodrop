@@ -9,6 +9,8 @@ nekodrop-mcp = { path = "../nekodrop-mcp" }
 raw-window-handle = "0.6"
 gpui = {version = "0.2.2", default-features = false}
 nekodrop-core.workspace = true
+nekodrop-appleid-tpm = { path = "../nekodrop-appleid-tpm" }
+zeroize = "1"
 
 nekodrop-win-shell.workspace = true
 nekodrop-win-platform.workspace = true

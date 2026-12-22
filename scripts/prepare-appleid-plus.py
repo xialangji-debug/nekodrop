@@ -233,7 +233,46 @@ mod plus_headers_tests {
         "const APPLE_ROOT_CA:", "pub(crate) const APPLE_ROOT_CA:"), encoding="utf-8")
     main = crate / "src" / "main.rs"
     text = main.read_text(encoding="utf-8")
-    text = replace_once(text, "mod gsa;", "mod gsa;\nmod gsa_diagnostics;\nmod webview_fido;")
+    text = replace_once(text, "mod gsa;", "mod gsa;\nmod gsa_diagnostics;\nmod webview_fido;\nmod tpm_identity;")
+    text = replace_once(text, 'pub fn log_line(line: &str) {', '''static MIGRATION_LOG: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
+
+pub fn log_line(line: &str) {
+    if let Some(file) = MIGRATION_LOG.get() {
+        if let Ok(mut file) = file.lock() {
+            let _ = writeln!(file, "{} {line}", anisette::utc_now());
+        }
+        return;
+    }''')
+    text = replace_once(text, "    let _ = std::fs::create_dir_all(&out);", '''    if std::env::args().nth(1).as_deref() == Some("--migrate-tpm") {
+        let log = tpm_identity::migration_log_path(&out).and_then(|path| {
+            std::fs::OpenOptions::new().create(true).append(true).open(path)
+                .map_err(|err| format!("Could not open TPM migration log: {err}"))
+        });
+        match log {
+            Ok(file) => { let _ = MIGRATION_LOG.set(std::sync::Mutex::new(file)); }
+            Err(err) => { eprintln!("{err}"); std::process::exit(1); }
+        }
+        log_line("TPM migration: started");
+        if !plus_flag("APPLEID_PLUS_NO_HEADER_FALLBACK") {
+            load_client_info(&out.with_file_name("appleid"));
+        }
+        let mut request = read_request();
+        let password = request.as_object_mut().and_then(|obj| obj.remove("appPassword"));
+        let password = match password {
+            Some(Value::String(value)) => Some(zeroize::Zeroizing::new(value)),
+            _ => None,
+        };
+        let code = match tpm_identity::migrate(&out, password.as_deref().map(String::as_str), async |staging| refresh(staging).await).await {
+            Ok(()) => { log_line("TPM migration: published protected profile"); 0 }
+            Err(err) => { log_line(&format!("TPM migration: failed: {err}")); eprintln!("{err}"); 1 }
+        };
+        std::process::exit(code);
+    }
+    if let Err(err) = tpm_identity::check_profile(&out) {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+    let _ = std::fs::create_dir_all(&out);''')
     text = replace_once(text, "                    let retryable = e.contains(\"-27952\")", '''                    if e.starts_with("Apple ID Plus second factor failed:") {
                         return Err(e);
                     }
@@ -274,7 +313,11 @@ mod plus_headers_tests {
     else:
         auth_path = str(auth_dir)
     auth = json.dumps(auth_path.replace("\\", "/"))
-    text = replace_once(text, "[dependencies]\n", f"[dependencies]\nnekodrop-appleid-fido = {{ path = {auth} }}\nwry = \"0.55.1\"\ntao = \"0.35.3\"\nhttp = \"1\"\n")
+    tpm_dir = (root / "rust" / "crates" / "nekodrop-appleid-tpm").resolve()
+    tpm_path = subprocess.check_output(["cygpath", "-w", str(tpm_dir)], text=True).strip() if sys.platform.startswith("cygwin") else str(tpm_dir)
+    tpm = json.dumps(tpm_path.replace("\\", "/"))
+    text = replace_once(text, "[dependencies]\n", f"[dependencies]\nnekodrop-appleid-fido = {{ path = {auth} }}\nnekodrop-appleid-tpm = {{ path = {tpm} }}\ntempfile = \"3\"\nzeroize = \"1\"\nwry = \"0.55.1\"\ntao = \"0.35.3\"\nhttp = \"1\"\n")
+    text += '\n[dev-dependencies]\nrcgen = { version = "0.13", features = ["x509-parser"] }\n'
     text += "\n# Build independently of WirDrop's other crates.\n[workspace]\n"
     manifest.write_text(text, encoding="utf-8")
     aidc_path = crate / "src" / "aidc.rs"
@@ -300,7 +343,52 @@ mod plus_headers_tests {
         'let cms = std::fs::read(dir.join("validation_record.cms")).map_err(|e| e.to_string())?;\n    let record = record_plist(&aidv_cms::content(&cms)?)?;')
     shutil.copy2(root / "scripts" / "patches" / "aidv-cms.rs",
                  crate / "src" / "aidv_cms.rs")
+    aidc_text = replace_once(aidc_text, '        let (key, csr) = key_and_request()?;', '''        if crate::tpm_identity::enabled() { crate::log_line("TPM AirDrop: creating signing key and CSR"); }
+        let (mut key, csr) = crate::tpm_identity::Enrollment::prepare(key_and_request)?;
+        if crate::tpm_identity::enabled() { crate::log_line("TPM AirDrop: CSR ready, requesting Apple certificate"); }''')
+    aidc_text = replace_once(aidc_text, '''        write_identity(dir, &key, &certificate, &intermediate, &record)?;
+        write_status(dir, model)?;''', '''        key.commit(dir, &certificate, |key, target| {
+            write_identity(target, key, &certificate, &intermediate, &record)?;
+            write_status(target, model)?;
+            Ok(())
+        })?;''')
+    aidc_text = replace_once(aidc_text, 'fn write_identity(dir: &Path, key: &[u8],',
+        'fn write_identity(dir: &Path, key: &crate::tpm_identity::Enrollment,')
+    aidc_text = replace_once(aidc_text, '    put(dir, "key.pk8.der", key)?;',
+        '    let (key_file, key_data) = key.key_file();\n    put(dir, key_file, key_data)?;')
     aidc_path.write_text(aidc_text, encoding="utf-8")
+    secret = crate / "src" / "secret.rs"
+    secret_text = secret.read_text(encoding="utf-8")
+    for signature, route in [
+        ('pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {', 'write_secret(path, data)'),
+        ('pub fn read(path: &Path) -> Result<Vec<u8>, String> {', 'read_secret(path)'),
+    ]:
+        secret_text = replace_once(secret_text, signature, signature +
+            f'\n    if crate::tpm_identity::enabled() {{\n        return crate::tpm_identity::{route};\n    }}')
+    secret_text = replace_once(secret_text, '    let mut out = MAGIC.to_vec();', '''    write_legacy(path, data)
+}
+
+fn write_legacy(path: &Path, data: &[u8]) -> Result<(), String> {
+    let mut out = MAGIC.to_vec();''')
+    secret_text += '''
+#[cfg(test)]
+pub(crate) fn write_legacy_fixture(path: &Path, data: &[u8]) -> Result<(), String> {
+    write_legacy(path, data)
+}
+'''
+    secret_text = replace_once(secret_text, '    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;', '''    read_legacy(path)
+}
+
+pub(crate) fn read_legacy(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let cap = 1024 * 1024 + 8192;
+    std::fs::File::open(path).and_then(|file| file.take(cap).read_to_end(&mut bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() as u64 == cap { return Err("legacy credential exceeds the size limit".into()); }''')
+    secret.write_text(secret_text, encoding="utf-8")
+    shutil.copy2(root / "plugins" / "apple-id-plus" / "helper" / "tpm_identity.rs",
+                 crate / "src" / "tpm_identity.rs")
     print(f"Prepared isolated FIDO helper: {manifest}")
     print(f"Prepared 32-bit anisette helper: {anisette_manifest}")
     print("Build both, then copy appleid-anisette.exe next to appleid-plus.exe:")

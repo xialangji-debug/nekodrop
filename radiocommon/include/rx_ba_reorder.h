@@ -13,6 +13,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -28,6 +29,8 @@ public:
    * may have ended it, or numbered on from elsewhere, while we were away). */
   static constexpr uint64_t kIdleResyncUs = 5000000; /* 5 s */
   static constexpr size_t kMaxSessions = 8;
+  /* How far behind the window start a skipped frame may still come in. */
+  static constexpr uint16_t kLateSpan = 1024;
 
   struct BufferedFrame {
     bool present = false;
@@ -47,7 +50,12 @@ public:
     uint64_t oldest_us = 0;
     uint64_t last_used_us = 0;
     std::array<BufferedFrame, kMaxWin> slots{};
+    std::bitset<4096> skipped{}; /* numbers the window moved past without their frame */
   };
+
+  /* Pass on, once, a frame that comes after the window gave up waiting for it, instead of
+   * dropping it as a duplicate: TCP takes it as reordering, not as a loss. */
+  void set_deliver_late(bool on) { _deliver_late = on; }
 
   template <typename EmitFn>
   void on_addba(const uint8_t peer[6], uint8_t tid, uint16_t ssn, uint16_t win,
@@ -63,6 +71,7 @@ public:
     s->buffered = 0;
     s->oldest_us = 0;
     s->last_used_us = now_us;
+    s->skipped.reset();
   }
 
   template <typename EmitFn>
@@ -110,11 +119,20 @@ public:
     s->last_used_us = now_us;
     uint16_t diff = seq_diff(seq, s->head_seq);
 
+    if (_deliver_late && !idle && diff >= 2048u && s->skipped.test(seq) &&
+        seq_diff(s->head_seq, seq) <= kLateSpan) {
+      s->skipped.reset(seq);
+      emit(frame, len, channel, dbm);
+      _late++;
+      return true;
+    }
+
     /* Behind the window start is a duplicate only within one window of it
      * (iwl_mvm_is_sn_less); further back the sender's numbering moved, and
      * dropping those cut the TID off for 4096 frames (see iwx_rx_ba.h). */
     if (idle || (diff >= 2048u && seq_diff(s->head_seq, seq) > s->win_size)) {
       flush_all(*s, emit);
+      s->skipped.reset();
       s->head_seq = seq;
       diff = 0;
       _resyncs++;
@@ -122,6 +140,7 @@ public:
 
     /* Fast path: exact next sequence number. */
     if (diff == 0) {
+      s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
       s->head_seq = static_cast<uint16_t>((s->head_seq + 1u) & 0x0fffu);
       drain_in_order(*s, now_us, emit);
@@ -143,6 +162,7 @@ public:
 
     /* Check again in case window shift moved head_seq onto seq. */
     if (seq == s->head_seq) {
+      s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
       s->head_seq = static_cast<uint16_t>((s->head_seq + 1u) & 0x0fffu);
       drain_in_order(*s, now_us, emit);
@@ -187,6 +207,9 @@ public:
         }
       }
       if (best_diff < s.win_size) {
+        for (uint16_t d = 0; d < best_diff; d++) {
+          s.skipped.set(static_cast<uint16_t>((s.head_seq + d) & 0x0fffu));
+        }
         s.head_seq = static_cast<uint16_t>((s.head_seq + best_diff) & 0x0fffu);
         _timeouts++;
         drain_in_order(s, now_us, emit);
@@ -212,6 +235,7 @@ public:
   uint64_t duplicates() const { return _duplicates; }
   uint64_t timeouts() const { return _timeouts; }
   uint64_t resyncs() const { return _resyncs; }
+  uint64_t late() const { return _late; }
 
 private:
   static uint16_t seq_diff(uint16_t a, uint16_t b) {
@@ -247,6 +271,9 @@ private:
         emit(slot.data.data(), slot.data.size(), slot.channel, slot.dbm);
         slot.present = false;
         if (s.buffered > 0) s.buffered--;
+        s.skipped.reset(s.head_seq);
+      } else {
+        s.skipped.set(s.head_seq);
       }
       s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
     }
@@ -259,6 +286,7 @@ private:
       if (!slot.present || slot.seq != s.head_seq) break;
       emit(slot.data.data(), slot.data.size(), slot.channel, slot.dbm);
       slot.present = false;
+      s.skipped.reset(s.head_seq);
       s.buffered--;
       s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
     }
@@ -286,6 +314,8 @@ private:
   uint64_t _duplicates = 0;
   uint64_t _timeouts = 0;
   uint64_t _resyncs = 0;
+  uint64_t _late = 0;
+  bool _deliver_late = false;
 };
 
 } // namespace mtk

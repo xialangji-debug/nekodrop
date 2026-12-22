@@ -142,6 +142,7 @@ impl Ui {
                                 ui.contacts = false;
                                 L::t("aid.removedLocal")
                             }
+                            "appleid_enable_tpm" => v["warning"].as_str().map(str::to_owned).unwrap_or_else(|| L::t("prefs.done")),
                             "appleid_refresh" if v["contactsError"].is_string() => {
                                 v["contactsError"].as_str().unwrap_or_default().to_owned()
                             }
@@ -193,6 +194,7 @@ impl Ui {
     pub fn apple_section(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.prefs.identity;
         let signed = p["signedIn"] == true;
+        let protected = p["tpmEnabled"] == true;
         let enabled = self.options.get(10).copied().unwrap_or(false);
         let mut top = 16.;
         let mut d = div().relative().w_full();
@@ -209,11 +211,15 @@ impl Ui {
             let y = account.row(
                 cx,
                 L::t("store.item.appleidplus"),
-                L::t("store.item.appleidplus.hint"),
+                L::t(if protected { "aid.tpmPlusLocked" } else { "store.item.appleidplus.hint" }),
                 40.,
                 true,
             );
-            account.child(self.switch(preferences::PLUS_OPTION, y - 10., cx));
+            if protected {
+                account.child(pages::toggle(482., y - 10., true, self.still).opacity(0.55));
+            } else {
+                account.child(self.switch(preferences::PLUS_OPTION, y - 10., cx));
+            }
             if p["plusEnabled"] == true {
                 for (index, title, hint) in [
                     (
@@ -235,6 +241,23 @@ impl Ui {
         d = account.place(d, &mut top);
         if !enabled {
             return d.h(px(top));
+        }
+        if p["plusEnabled"] == true || protected {
+            let hint = forms::wrap_hint(cx, L::t("aid.tpmHint"), 488.);
+            let lines = forms::height(cx, &hint, 488.);
+            d = d.child(forms::surface(top, lines + 88.))
+                .child(strong(txt(32., top + 18., 480., L::t(if protected { "aid.tpmOn" } else { "aid.tpmTitle" }), 13., INK)))
+                .child(forms::note(32., top + 30., 488., lines + 2., hint));
+            if !protected {
+                let b = button(32., top + 40. + lines, 180., 30., L::t("aid.tpmEnable"), true);
+                d = d.child(if self.prefs.busy { b.opacity(0.45).into_any_element() } else {
+                    click(b, 1848, cx, |_, w, cx| confirm::open(
+                        cx, w, L::t("aid.tpmConfirm"), L::t("aid.tpmEnable"),
+                        |ui, cx| ui.perform("appleid_enable_tpm", Value::Null, cx),
+                    )).into_any_element()
+                });
+            }
+            top += lines + 88. + forms::GAP;
         }
         if plus_installed(&self.prefs.installed["modules"])
             && p["plusEnabled"] == true
@@ -354,6 +377,7 @@ impl Ui {
                 center(x + width / 2., y + 16., width, t, 12., SUB)
             };
             if self.prefs.busy
+                || (i == 1 && protected)
                 || (i == 2 && !signed)
                 || (i == 4 && !signed && p["hasLocalState"] != true)
                 || (i == 5 && p["name"] != "appleid")

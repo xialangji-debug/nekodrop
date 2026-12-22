@@ -1201,6 +1201,32 @@ int run_hardware_packing_selftest(const std::filesystem::path &directory) {
               !rx_reorder.process(rx_qos.data(), rx_qos.size(), 149, -40, 140, emit_rx),
           "RX Block Ack reorders across sequence wrap, suppresses duplicates and handles teardown");
 
+    const auto rx_after_gap = [&](bool deliver_late, uint16_t first) {
+        mtk::RxBaReorder reorder;
+        reorder.set_deliver_late(deliver_late);
+        received_sequences.clear();
+        const auto receive = [&](unsigned ahead, uint64_t now_us) {
+            const uint16_t seq = static_cast<uint16_t>((first + ahead) & 0xfff);
+            rx_qos[22] = static_cast<uint8_t>(seq << 4);
+            rx_qos[23] = static_cast<uint8_t>(seq >> 4);
+            reorder.process(rx_qos.data(), rx_qos.size(), 149, -40, now_us, emit_rx);
+        };
+        reorder.on_addba(ba_peer.data(), 5, first, 64, 100, emit_rx);
+        receive(0, 110);
+        receive(2, 120);
+        reorder.flush_expired(120 + mtk::RxBaReorder::kStallTimeoutUs, emit_rx); // gives up on 1
+        receive(1, 50000);
+        receive(1, 50010);
+        receive(2, 50020);
+        receive(3, 50030);
+        return received_sequences;
+    };
+    check(rx_after_gap(false, 100) == std::vector<uint16_t>{100, 102, 103} &&
+              rx_after_gap(true, 100) == std::vector<uint16_t>{100, 102, 101, 103} &&
+              rx_after_gap(true, 4094) == std::vector<uint16_t>{4094, 0, 4095, 1} &&
+              rx_after_gap(true, 4095) == std::vector<uint16_t>{4095, 1, 0, 2},
+          "RX Block Ack passes a frame that missed its window on once, and only when asked to");
+
     rtw89::AwdlBaTx agreement(assigned, ba_peer);
     agreement.note_frame_count(1000, 0);
     agreement.note_frame_count(5000, awdl::kBaTxBulkFrames);

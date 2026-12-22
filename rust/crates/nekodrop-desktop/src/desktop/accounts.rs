@@ -1,8 +1,13 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use nekodrop_appleid_tpm::{
+    envelope::{self, Purpose},
+    sealing::UserTpm,
+    signing, KEY_REFERENCE,
+};
 use nekodrop_core::{
     appleid::{AppleIdSession, AppleIdentity, MacImport, MacImportError, SignInResult},
-    identity::{country_code_for_region, import_contacts_vcf},
+    identity::{country_code_for_region, import_contacts_vcf, is_tpm_profile, APPLE_TPM_PROFILE},
     modules::{load_enabled_modules, ModuleSettingsStore, Modules},
     xiaomi_account::XiaomiLyraAccountManager as Lyra,
 };
@@ -64,6 +69,115 @@ fn plus_active(plugins: &Path, enabled: bool) -> bool {
 
 const APP_PASSWORD_MODULE: &str = "appleidplus";
 const APP_PASSWORD_KEY: &str = "contactsAppPassword";
+const TPM_CONTACT_PASSWORD: &str = "contacts-app-password.tpm";
+const LEGACY_SECRETS: &[&str] = &[
+    "session.plist",
+    "gs-token.txt",
+    "contacts.token",
+    "identity/key.pk8.der",
+];
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn retire_legacy_credentials(legacy: &Path) -> std::io::Result<()> {
+    if AppleIdentity::source(legacy) == "mac" {
+        return Err(std::io::Error::other(
+            "a separate Mac identity occupies the legacy profile",
+        ));
+    }
+    for name in LEGACY_SECRETS
+        .iter()
+        .copied()
+        .chain(["identity/source.txt", "identity/account.txt"])
+    {
+        remove_if_present(&legacy.join(name))?;
+    }
+    Ok(())
+}
+
+fn remove_protected_profile(
+    out: &Path,
+    delete_key: impl FnOnce(&nekodrop_appleid_tpm::KeyId) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    // Signing out must work without a usable TPM. The key left behind cannot be
+    // exported, and signs for nobody once its certificate and session are gone.
+    let key = AppleIdentity::dir(out).join(KEY_REFERENCE);
+    match signing::read_key_id(&key) {
+        Ok(id) => {
+            if let Err(error) = delete_key(&id) {
+                eprintln!("appleid: the TPM key could not be deleted: {error}");
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => eprintln!("appleid: the TPM key reference cannot be read: {error}"),
+    }
+    std::fs::remove_dir_all(out)
+}
+
+#[cfg(test)]
+#[test]
+fn sign_out_removes_protected_profile_when_cng_key_is_already_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join(APPLE_TPM_PROFILE);
+    let identity = AppleIdentity::dir(&out);
+    std::fs::create_dir_all(&identity).unwrap();
+    std::fs::write(identity.join(KEY_REFERENCE), b"00112233445566778899aabbccddeeff").unwrap();
+    std::fs::write(out.join("session.plist"), b"fixture").unwrap();
+    // signing::delete returns success when CNG reports a missing key.
+    remove_protected_profile(&out, |id| {
+        assert_eq!(id.as_str(), "00112233445566778899aabbccddeeff");
+        Ok(())
+    }).unwrap();
+    assert!(!out.exists());
+}
+
+#[cfg(test)]
+#[test]
+fn sign_out_removes_protected_profile_without_a_usable_tpm() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join(APPLE_TPM_PROFILE);
+    let identity = AppleIdentity::dir(&out);
+    for reference in [b"00112233445566778899aabbccddeeff".as_slice(), b"damaged"] {
+        std::fs::create_dir_all(&identity).unwrap();
+        std::fs::write(identity.join(KEY_REFERENCE), reference).unwrap();
+        std::fs::write(out.join("session.plist"), b"fixture").unwrap();
+        remove_protected_profile(&out, |_| Err(std::io::Error::other("provider unavailable")))
+            .unwrap();
+        assert!(!out.exists());
+    }
+}
+
+/// The contacts password of a protected profile: None when none is saved, an
+/// error when the TPM cannot open the saved one. Blocks on the TPM.
+fn unseal_app_password(out: &Path) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let file = match std::fs::File::open(out.join(TPM_CONTACT_PASSWORD)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let mut encrypted = Vec::new();
+    file.take(8192).read_to_end(&mut encrypted)?;
+    let value = envelope::unprotect(&UserTpm, Purpose::ContactsAppPassword, &encrypted)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(std::str::from_utf8(&value)
+        .ok()
+        .and_then(clean_app_password)
+        .map(str::to_owned))
+}
+
+#[cfg(test)]
+#[test]
+fn an_unreadable_sealed_password_is_not_reported_as_missing() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(unseal_app_password(root.path()).unwrap().is_none());
+    std::fs::write(root.path().join(TPM_CONTACT_PASSWORD), b"damaged").unwrap();
+    assert!(unseal_app_password(root.path()).is_err());
+}
 
 fn clean_app_password(value: &str) -> Option<&str> {
     let value = value.trim();
@@ -83,7 +197,19 @@ impl Desktop {
     }
     fn helper(&self, mode: &str) -> Result<Command, String> {
         let settings = self.core.settings().map_err(err)?;
-        let plus = plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
+        let mut out = AppleIdentity::default_out_dir();
+        let migration = mode == "--migrate-tpm";
+        if migration {
+            out = out.with_file_name(APPLE_TPM_PROFILE);
+        }
+        let protected = is_tpm_profile(&out);
+        let plus_installed =
+            load_enabled_modules(&self.core.paths().plugins.with_file_name("modules.json"))
+                .has(Modules::APPLE_ID_PLUS);
+        if protected && !plus_installed {
+            return Err(L::t("aid.tpmNeedsPlus"));
+        }
+        let plus = protected || plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
         let (folder, name) = if plus {
             ("appleid-plus", "appleid-plus.exe")
         } else {
@@ -96,8 +222,9 @@ impl Desktop {
         if !exe.is_file() {
             return Err(L::t("aid.noTool"));
         }
-        let out = AppleIdentity::default_out_dir();
-        std::fs::create_dir_all(&out).map_err(err)?;
+        if !migration {
+            std::fs::create_dir_all(&out).map_err(err)?;
+        }
         let mut command = Command::new(&exe);
         command
             .arg(mode)
@@ -108,6 +235,7 @@ impl Desktop {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .env("APPLEID_OUT", &out)
+            .env("APPLEID_PLUS_TPM", if protected { "1" } else { "0" })
             .env("APPLEID_LOG", out.join("appleid.log"))
             .env("APPLEID_CC", country())
             .env("APPLEID_LANG", &settings.language)
@@ -221,7 +349,27 @@ impl Desktop {
         ModuleSettingsStore::new(self.core.paths().settings.with_file_name("module-settings"))
     }
 
-    fn load_saved_app_password(&self) -> Option<String> {
+    async fn load_saved_app_password(&self) -> Result<Option<String>, String> {
+        let out = AppleIdentity::default_out_dir();
+        if is_tpm_profile(&out) {
+            return tokio::task::spawn_blocking(move || unseal_app_password(&out))
+                .await
+                .map_err(err)?
+                .map_err(err);
+        }
+        Ok(self.load_legacy_app_password())
+    }
+
+    /// Asked with every status poll, so it does not use the TPM.
+    fn has_saved_app_password(&self) -> bool {
+        let out = AppleIdentity::default_out_dir();
+        if is_tpm_profile(&out) {
+            return out.join(TPM_CONTACT_PASSWORD).is_file();
+        }
+        self.load_legacy_app_password().is_some()
+    }
+
+    fn load_legacy_app_password(&self) -> Option<String> {
         self.app_password_store()
             .load(APP_PASSWORD_MODULE, &WinDpapiCipher)
             .get(APP_PASSWORD_KEY)
@@ -229,6 +377,22 @@ impl Desktop {
     }
 
     fn save_saved_app_password(&self, password: &str) -> Result<(), String> {
+        let out = AppleIdentity::default_out_dir();
+        if is_tpm_profile(&out) {
+            use std::io::Write;
+            let data =
+                envelope::protect(&UserTpm, Purpose::ContactsAppPassword, password.as_bytes())
+                    .map_err(err)?;
+            let mut pending = tempfile::NamedTempFile::new_in(&out).map_err(err)?;
+            pending
+                .write_all(&data)
+                .and_then(|()| pending.as_file().sync_all())
+                .map_err(err)?;
+            pending
+                .persist(out.join(TPM_CONTACT_PASSWORD))
+                .map_err(err)?;
+            return Ok(());
+        }
         self.app_password_store()
             .save(
                 APP_PASSWORD_MODULE,
@@ -241,6 +405,10 @@ impl Desktop {
     }
 
     pub(super) fn clear_saved_app_password(&self) {
+        let out = AppleIdentity::default_out_dir();
+        if is_tpm_profile(&out) {
+            let _ = remove_if_present(&out.join(TPM_CONTACT_PASSWORD));
+        }
         let _ = self
             .app_password_store()
             .remove(APP_PASSWORD_MODULE, APP_PASSWORD_KEY);
@@ -269,9 +437,93 @@ impl Desktop {
         }
     }
 
+    async fn enable_apple_tpm(&self) -> Reply {
+        let writer = self
+            .accounts
+            .apple
+            .try_lock()
+            .map_err(|_| L::t("aid.ended"))?;
+        if writer.is_some() {
+            return Err(L::t("aid.ended"));
+        }
+        let legacy = AppleIdentity::default_out_dir();
+        if is_tpm_profile(&legacy) {
+            return Ok(apple());
+        }
+        let settings = self.core.settings().map_err(err)?;
+        if !plus_active(&self.core.paths().plugins, settings.apple_id_plus_on) {
+            return Err(L::t("aid.tpmNeedsPlus"));
+        }
+        // A Mac-imported key is not an Apple login and cannot be reissued here.
+        let source = AppleIdentity::source(&legacy);
+        if !source.is_empty() && source != "appleid" {
+            return Err(L::t("aid.tpmNeedsLogin"));
+        }
+        if source.is_empty() && !LEGACY_SECRETS.iter().any(|name| legacy.join(name).exists()) {
+            let sealed = envelope::protect(
+                &UserTpm,
+                Purpose::Session,
+                b"NekoDrop TPM availability test",
+            )
+            .map_err(err)?;
+            envelope::unprotect(&UserTpm, Purpose::Session, &sealed).map_err(err)?;
+            let id = nekodrop_appleid_tpm::KeyId::random().map_err(err)?;
+            let probe = signing::create(&id).map_err(err)?;
+            let csr = signing::airdrop_csr(probe);
+            signing::delete(&id).map_err(err)?;
+            csr.map_err(err)?;
+            std::fs::create_dir(legacy.with_file_name(APPLE_TPM_PROFILE)).map_err(err)?;
+            return Ok(apple());
+        }
+        let mut child = self
+            .helper("--migrate-tpm")?
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(err)?;
+        let password = self.load_legacy_app_password().map(zeroize::Zeroizing::new);
+        let input = zeroize::Zeroizing::new(
+            serde_json::to_vec(&json!({"appPassword":password.as_deref()})).map_err(err)?,
+        );
+        let mut stdin = child.stdin.take().ok_or("missing migration input")?;
+        stdin.write_all(&input).await.map_err(err)?;
+        stdin.write_all(b"\n").await.map_err(err)?;
+        drop(stdin);
+        let result = tokio::time::timeout(Duration::from_secs(600), child.wait_with_output())
+            .await
+            .map_err(|_| L::t("aid.ended"))?
+            .map_err(err)?;
+        if !result.status.success() {
+            let detail = String::from_utf8_lossy(&result.stderr);
+            return Err(format!(
+                "{} {}",
+                L::t("aid.tpmFailed"),
+                detail.lines().last().unwrap_or_default()
+            ));
+        }
+        let out = AppleIdentity::default_out_dir();
+        if !is_tpm_profile(&out) || !AppleIdentity::present(&out) {
+            return Err(L::t("aid.tpmFailed"));
+        }
+        self.account_patch(&json!({"AppleIdOn":true}))?;
+        let mut status = apple();
+        if retire_legacy_credentials(&legacy).is_err()
+            || self
+                .app_password_store()
+                .remove(APP_PASSWORD_MODULE, APP_PASSWORD_KEY)
+                .is_err()
+        {
+            status["warning"] = json!(L::t("aid.tpmCleanupWarning"));
+        }
+        Ok(status)
+    }
+
     pub(super) async fn account_action(&self, cmd: &str, a: &Value) -> Reply {
         let out = AppleIdentity::default_out_dir();
+        let protected = is_tpm_profile(&out);
         match cmd {
+            "appleid_enable_tpm" => self.enable_apple_tpm().await,
+            "mac_import_apply" if protected => Err(L::t("aid.tpmNoMacImport")),
             "appleid_cancel" => {
                 self.accounts.apple.lock().await.take();
                 Ok(Value::Null)
@@ -284,17 +536,19 @@ impl Desktop {
                     json!(settings.apple_id_plus_app_password_contacts);
                 let plus_enabled =
                     plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
-                status["plusEnabled"] = json!(plus_enabled);
+                status["tpmEnabled"] = json!(protected);
+                status["plusEnabled"] = json!(protected || plus_enabled);
                 status["plusHasAppPassword"] = json!(
-                    plus_enabled
+                    (protected || plus_enabled)
                         && settings.apple_id_plus_app_password_contacts
-                        && self.load_saved_app_password().is_some()
+                        && self.has_saved_app_password()
                 );
                 Ok(status)
             }
             "appleid_save_app_password" => {
                 let settings = self.core.settings().map_err(err)?;
-                if !plus_active(&self.core.paths().plugins, settings.apple_id_plus_on)
+                if !(protected
+                    || plus_active(&self.core.paths().plugins, settings.apple_id_plus_on))
                     || !settings.apple_id_plus_app_password_contacts
                 {
                     return Err(L::t("aid.plusContactKeyNeeded"));
@@ -317,8 +571,28 @@ impl Desktop {
             "appleid_sign_out" => {
                 let mut writer = self.accounts.apple.lock().await;
                 writer.take();
-                let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA not set")?;
-                AppleIdSession::sign_out(&out, Path::new(&local));
+                if protected {
+                    // Do not restore a legacy profile or touch shared ADI state.
+                    let legacy = out.with_file_name("appleid");
+                    let (retired, removed) = tokio::task::spawn_blocking(move || {
+                        let retired = if AppleIdentity::source(&legacy) != "mac" {
+                            retire_legacy_credentials(&legacy)
+                        } else {
+                            Ok(())
+                        };
+                        (retired, remove_protected_profile(&out, signing::delete))
+                    })
+                    .await
+                    .map_err(err)?;
+                    removed.map_err(err)?;
+                    // A file in use there must not keep the account signed in here.
+                    if let Err(error) = retired {
+                        eprintln!("appleid: old credentials were not fully removed: {error}");
+                    }
+                } else {
+                    let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA not set")?;
+                    AppleIdSession::sign_out(&out, Path::new(&local));
+                }
                 self.clear_saved_app_password();
                 self.account_patch(&json!({"AppleIdOn":false}))
             }
@@ -343,7 +617,8 @@ impl Desktop {
                 }
                 let settings = self.core.settings().map_err(err)?;
                 let app_password_contacts = settings.apple_id_plus_app_password_contacts
-                    && plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
+                    && (protected
+                        || plus_active(&self.core.paths().plugins, settings.apple_id_plus_on));
                 let supplied_password = match a.get("password") {
                     Some(Value::String(value)) => Some(
                         clean_app_password(value)
@@ -357,6 +632,7 @@ impl Desktop {
                         Some(password) => password,
                         None => self
                             .load_saved_app_password()
+                            .await?
                             .ok_or_else(|| L::t("aid.plusContactKeyNeeded"))?,
                     })
                 } else {
@@ -406,8 +682,14 @@ impl Desktop {
                 else {
                     return Ok(json!(0));
                 };
-                let writer=self.accounts.apple.try_lock().map_err(|_|L::t("aid.ended"))?;
-                if writer.is_some(){return Err(L::t("aid.ended"))}
+                let writer = self
+                    .accounts
+                    .apple
+                    .try_lock()
+                    .map_err(|_| L::t("aid.ended"))?;
+                if writer.is_some() {
+                    return Err(L::t("aid.ended"));
+                }
                 Ok(json!(import_contacts_vcf(
                     file.path(),
                     &AppleIdentity::dir(&out),
@@ -449,8 +731,14 @@ impl Desktop {
                 Ok(json!(hits))
             }
             "mac_import_apply" => {
-                let writer=self.accounts.apple.try_lock().map_err(|_|L::t("aid.ended"))?;
-                if writer.is_some(){return Err(L::t("aid.ended"))}
+                let writer = self
+                    .accounts
+                    .apple
+                    .try_lock()
+                    .map_err(|_| L::t("aid.ended"))?;
+                if writer.is_some() {
+                    return Err(L::t("aid.ended"));
+                }
                 let result = MacImport::import(
                     Path::new(required(a, "path")?),
                     &out,
@@ -471,7 +759,10 @@ impl Desktop {
                 self.account_patch(&json!({"AppleIdOn":true}))
             }
             "xiaomi_lyra_start_qr_login" | "xiaomi_lyra_poll_login"
-                if !self.core.module_enabled(nekodrop_core::modules::Modules::XIAOMI) => {
+                if !self
+                    .core
+                    .module_enabled(nekodrop_core::modules::Modules::XIAOMI) =>
+            {
                 if let Some(task) = self.accounts.xiaomi.lock().await.take() {
                     task.abort();
                 }

@@ -19,6 +19,7 @@ members = [
     "crates/nekodrop-core",
     "crates/nekodrop-cli",
     "crates/nekodrop-airdrop",
+    "crates/nekodrop-appleid-tpm",
     "crates/nekodrop-media",
     "crates/nekodrop-win-platform",
     "crates/nekodrop-win-shell",

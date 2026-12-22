@@ -242,6 +242,13 @@ impl CoreRuntime {
     }
 
     pub fn update_settings(&self, patch: &Value) -> io::Result<()> {
+        if patch.get("AppleIdPlusOn").and_then(Value::as_bool) == Some(false)
+            && self.paths.settings.parent().is_some_and(|base| {
+                crate::identity::is_tpm_profile(&crate::identity::apple_profile(base))
+            })
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, crate::l10n::L::t("aid.tpmPlusLocked")));
+        }
         let mut hosts = self.hosts.lock().unwrap();
         let mut saved = self.settings.update_and_load(patch)?;
         hosts.modules.apply_to_settings(&mut saved);
@@ -806,6 +813,23 @@ mod tests {
         assert_eq!(rt.status()["protocols"], json!(["probe"]));
         assert!(!other.0.lock().unwrap().contains(&"stop".to_string()));
         rt.shutdown().await;
+    }
+
+    #[test]
+    fn plus_can_only_be_disabled_after_removing_the_protected_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(tmp.path(), tmp.path());
+        fs::write(&paths.settings, r#"{"AppleIdPlusOn":true}"#).unwrap();
+        let protected = tmp.path().join(crate::identity::APPLE_TPM_PROFILE);
+        fs::create_dir(&protected).unwrap();
+        let rt = CoreRuntime::new(paths, vec![]);
+        let disable = json!({"AppleIdPlusOn":false});
+        assert_eq!(rt.update_settings(&disable).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(rt.settings.load().unwrap().apple_id_plus_on);
+        rt.update_settings(&json!({"AppleIdOn":false})).unwrap();
+        fs::remove_dir(protected).unwrap();
+        rt.update_settings(&disable).unwrap();
+        assert!(!rt.settings.load().unwrap().apple_id_plus_on);
     }
 
     #[tokio::test]

@@ -10,7 +10,9 @@ use crate::protocol::{
     brand_name, is_v2_adv_service_data, MtaV1Accumulator, RawBleFrame, ADV_SERVICE_UUID,
     SCAN_RESPONSE_LEN,
 };
-use crate::transfer::{prepare_zip, receive_from_peer, ReceiveOutcome, SendOutcome, SenderServer};
+use crate::transfer::{
+    prepare_urls_zip, prepare_zip, receive_from_peer, ReceiveOutcome, SendOutcome, SenderServer,
+};
 use crate::Result;
 use std::io::Read;
 use std::sync::{atomic::AtomicBool, Arc};
@@ -127,6 +129,48 @@ pub fn run() -> Result<()> {
         .map_err(|e| e.to_string())?;
     if rx_out != ReceiveOutcome::Stored(vec!["selftest.txt".into()]) {
         return Err(format!("unexpected loopback receive outcome: {rx_out:?}").into());
+    }
+
+    // Verify offline localhost catShareText URL roundtrip.
+    let url_sample = "https://example.com/mtav1";
+    let url_save_dir = tempfile::tempdir()?;
+    let url_cancel = Arc::new(AtomicBool::new(false));
+    let url_prep = prepare_urls_zip(&[url_sample.to_owned()], &url_cancel)?;
+    let url_server = SenderServer::start(
+        "SelfTestPC".into(),
+        "80f2".into(),
+        url_prep,
+        &[],
+        Arc::new(|ip| ip.is_loopback()),
+        Arc::clone(&url_cancel),
+        Arc::new(|_, _| {}),
+    )?;
+    let url_port = url_server.port;
+    let url_save_path = url_save_dir.path().to_path_buf();
+    let url_cancel_rx = Arc::clone(&url_cancel);
+    let url_rx_thread = thread::spawn(move || {
+        receive_from_peer(
+            "127.0.0.1",
+            url_port,
+            &url_save_path,
+            &url_cancel_rx,
+            |offer| offer.text_content.as_deref() == Some(url_sample),
+            |_, _| {},
+        )
+    });
+    if url_server.wait_outcome(&url_cancel, Duration::from_secs(10)) != SendOutcome::Done {
+        return Err("loopback catShareText SenderServer did not finish with Done".into());
+    }
+    let url_rx_out = url_rx_thread
+        .join()
+        .map_err(|_| "loopback catShareText receiver panicked".to_owned())?
+        .map_err(|e| e.to_string())?;
+    if url_rx_out != ReceiveOutcome::Stored(vec!["sharedText.txt".into()]) {
+        return Err(format!("unexpected catShareText receive outcome: {url_rx_out:?}").into());
+    }
+    let saved_text = std::fs::read_to_string(url_save_dir.path().join("sharedText.txt"))?;
+    if saved_text != url_sample {
+        return Err(format!("catShareText content mismatch: {saved_text:?}").into());
     }
     Ok(())
 }

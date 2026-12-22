@@ -52,8 +52,8 @@ impl Radio {
         *self.wake_policy.write().unwrap_or_else(|e| e.into_inner()) = next;
     }
     pub fn configure(&mut self, core: &CoreRuntime, s: &Settings, on: bool) {
-        let identity_dir = core.paths().settings.with_file_name("appleid");
-        self.refresh_wake_policy(&identity_dir, s);
+        let data = core.paths().settings.parent().unwrap_or_else(|| Path::new("."));
+        self.refresh_wake_policy(&nekodrop_core::identity::apple_profile(data), s);
         if !s.quick_share_on || self.wake.is_none() {
             if let Some(q) = self.quick.take() {
                 q.stop()
@@ -161,6 +161,29 @@ impl Drop for Radio {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn startup_and_settings_reload_use_only_the_tpm_profile() {
+        use nekodrop_core::{identity::{APPLE_TPM_KEY, APPLE_TPM_PROFILE}, persistence::AppPaths};
+        let root = tempfile::tempdir().unwrap();
+        let identity = root.path().join(APPLE_TPM_PROFILE).join("identity");
+        fs::create_dir_all(&identity).unwrap();
+        for name in ["certificate.der", APPLE_TPM_KEY, "validation_record.cms"] {
+            fs::write(identity.join(name), b"fixture").unwrap();
+        }
+        let core = CoreRuntime::new(AppPaths::new(root.path(), root.path()), vec![]);
+        let mut radio = Radio::new(false);
+        let mut settings = Settings {
+            apple_id_on: true, discoverable: true, receive: "contacts".into(), ..Default::default()
+        };
+        for (prefix, hash) in [("a1b2", [0xa1, 0xb2]), ("c3d4", [0xc3, 0xd4])] {
+            fs::write(identity.join("contact_hashes.txt"), format!("{prefix}{}\n", "0".repeat(60))).unwrap();
+            radio.configure(&core, &settings, false);
+            assert_eq!(*radio.wake_policy.read().unwrap(), WakePolicy::Contacts([hash].into()));
+            settings.language = "ja".into();
+        }
+        assert!(!root.path().join("appleid").exists());
+    }
 
     #[test]
     fn wake_policy_respects_discoverable_off_and_contacts_hashes() {

@@ -299,6 +299,12 @@ impl Desktop {
                     "set_builtin_modules" => {
                         let modules: Vec<String> =
                             serde_json::from_value(a["modules"].clone()).map_err(err)?;
+                        if before_modules.as_ref().is_some_and(|m| m.has(Modules::APPLE_ID_PLUS))
+                            && !modules.iter().any(|id| id == Modules::APPLE_ID_PLUS)
+                            && nekodrop_core::identity::is_tpm_profile(&nekodrop_core::appleid::AppleIdentity::default_out_dir())
+                        {
+                            return Err(L::t("aid.tpmSignOutFirst"));
+                        }
                         vec!["modules".into(), modules.join(",")]
                     }
                     _ => {

@@ -16,6 +16,8 @@ tauri-build = "2"
 tauri = { version = "2", features = ["custom-protocol"] }
 rfd = "0.15"
 nekodrop-core.workspace = true
+nekodrop-appleid-tpm = { path = "../nekodrop-appleid-tpm" }
+zeroize = "1"
 nekodrop-transfer.workspace = true
 nekodrop-win-shell.workspace = true
 nekodrop-win-platform.workspace = true

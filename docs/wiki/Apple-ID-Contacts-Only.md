@@ -36,12 +36,12 @@
 
 ### Apple ID Plus（v3.3.5+，可选，用于硬件安全密钥）
 
-如果你的 Apple ID 开启了**硬件安全密钥（FIDO）**，常规登录会被 Apple 拒绝。从 `v3.3.5` 起，可以选用内置的 **Apple ID Plus** 账户模块（[#541](https://github.com/zheznanohana/nekodrop/issues/541)，技术细节与边界见 [APPLE-ID-PLUS.md](https://github.com/zheznanohana/nekodrop/blob/main/docs/APPLE-ID-PLUS.md)）：
+如果你的 Apple ID 开启了**硬件安全密钥（FIDO）**，常规登录会被 Apple 拒绝。从 `v3.3.5` 起，可以选用内置的 **Apple ID Plus** 账户模块（[#541](https://github.com/zheznanohana/nekodrop/issues/541)，详见 [Apple ID Plus 使用指南](https://github.com/zheznanohana/nekodrop/blob/main/docs/APPLE-ID-PLUS.md)）：
 
-1. 在 **设置 → 插件 → 账户** 中安装 **Apple ID Plus** 并应用更改。
+1. 在 **设置 → 插件 → 账号** 中选中内置的 **Apple ID Plus** 并应用更改。
 2. 回到 **设置 → 账号** 的 Apple ID 设置中，**手动开启 Apple ID Plus** 后再登录。
 
-仅安装插件不会自动改变登录方式；关闭开关、卸载插件或模块清单不可用时，会自动回退到普通登录。注意：模块切换已完成离线核验，尚未覆盖所有安全密钥或账户配置。
+仅安装插件不会自动改变登录方式。使用标准登录时，可关闭 Plus 开关；若已启用 TPM 保护，请先退出受保护的 Apple ID，再关闭或移除 Plus。
 
 ### 登录失败常见原因
 

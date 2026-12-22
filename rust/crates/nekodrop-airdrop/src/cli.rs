@@ -65,8 +65,12 @@ fn parse_fixed_peer(text: &str) -> Result<(String, (Ipv6Addr, u16)), String> {
         .rsplit_once(':')
         .ok_or_else(|| "\"[address]:port\"".to_string())?;
     let clean = addr_part.trim_start_matches('[').trim_end_matches(']');
-    let addr: Ipv6Addr = clean.parse().map_err(|_| "\"[address]:port\"".to_string())?;
-    let port: u16 = port_part.parse().map_err(|_| "\"[address]:port\"".to_string())?;
+    let addr: Ipv6Addr = clean
+        .parse()
+        .map_err(|_| "\"[address]:port\"".to_string())?;
+    let port: u16 = port_part
+        .parse()
+        .map_err(|_| "\"[address]:port\"".to_string())?;
     Ok((format!("{text}.fixed"), (addr, port)))
 }
 
@@ -164,7 +168,11 @@ type Link = (u32, Ipv6Addr);
 fn observed_link(current: Option<Link>, found: Option<Link>, missing: &mut bool) -> Option<Link> {
     let first_miss = found.is_none() && !*missing;
     *missing = found.is_none();
-    if first_miss { current } else { found }
+    if first_miss {
+        current
+    } else {
+        found
+    }
 }
 
 #[test]
@@ -185,7 +193,10 @@ fn apply_set(cmd: &Map<String, Value>, settings: &Settings, events: &Events) {
     let pub_val = {
         let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = cmd.get("name") {
-            let raw = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            let raw = v
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| v.to_string());
             match valid_name(raw.trim()) {
                 Ok(n) => s.name = n,
                 Err(e) => {
@@ -194,7 +205,10 @@ fn apply_set(cmd: &Map<String, Value>, settings: &Settings, events: &Events) {
             }
         }
         if let Some(v) = cmd.get("folder") {
-            let raw = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            let raw = v
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| v.to_string());
             match valid_dir(&raw) {
                 Ok(d) => s.dest = d,
                 Err(e) => {
@@ -264,11 +278,23 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     let server_tls = match identity::server_config(&args.keys) {
         Ok(cfg) => cfg,
         Err(e) => {
-            events.say("fatal", json!({"reason": "no_certificate", "detail": e.to_string()}));
+            events.say(
+                "fatal",
+                json!({"reason": "no_certificate", "detail": e.to_string()}),
+            );
             return ExitCode::from(2);
         }
     };
-    let client_tls = identity::client_config();
+    let client_tls = match identity::client_config() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            events.say(
+                "fatal",
+                json!({"reason": "no_certificate", "detail": e.to_string()}),
+            );
+            return ExitCode::from(2);
+        }
+    };
 
     let preserve_timestamps = std::env::var("NEKODROP_PRESERVE_TIMESTAMPS").as_deref() != Ok("0");
     let original_media = std::env::var("NEKODROP_MEDIA_MODE").as_deref() == Ok("original");
@@ -301,7 +327,12 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         incoming.clone(),
         fixed,
     )));
-    let sending = Sending::new(events.clone(), settings.clone(), looking.clone(), client_tls);
+    let sending = Sending::new(
+        events.clone(),
+        settings.clone(),
+        looking.clone(),
+        client_tls,
+    );
 
     let ready_fields = {
         let s = settings.lock().unwrap_or_else(|e| e.into_inner());
@@ -395,35 +426,64 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         let cmd: Map<String, Value> = match serde_json::from_str::<Value>(trimmed) {
             Ok(Value::Object(m)) => m,
             _ => {
-                events.say("error", json!({"reason": "a command is one JSON object a line"}));
+                events.say(
+                    "error",
+                    json!({"reason": "a command is one JSON object a line"}),
+                );
                 continue;
             }
         };
         let action = cmd.get("do").and_then(|v| v.as_str()).unwrap_or("");
         match action {
             "quit" => break,
-            "buffers" => events.say("buffer-status", nekodrop_transfer::tuning::command("airdrop", &Value::Object(cmd))),
+            "buffers" => events.say(
+                "buffer-status",
+                nekodrop_transfer::tuning::command("airdrop", &Value::Object(cmd)),
+            ),
             "look" => {
                 let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
                 looking.lock().await.look(on).await;
             }
             "send" => {
-                let id = cmd.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let peer = cmd.get("peer").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let id = cmd
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let peer = cmd
+                    .get("peer")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let files: Vec<String> = cmd
                     .get("files")
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let urls: Vec<String> = cmd
                     .get("urls")
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let icon = crate::sender::file_icon(cmd.get("icon").and_then(|v| v.as_str()));
                 let scope = *scope_cell.lock().unwrap_or_else(|e| e.into_inner());
                 sending
-                    .start(id, peer, files, scope, (!urls.is_empty()).then_some(urls), icon)
+                    .start(
+                        id,
+                        peer,
+                        files,
+                        scope,
+                        (!urls.is_empty()).then_some(urls),
+                        icon,
+                    )
                     .await;
             }
             "cancel" => {
@@ -438,7 +498,10 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
             }
             "set" => apply_set(&cmd, &settings, &events),
             _ => {
-                events.say("error", json!({"reason": format!("unknown command {action:?}")}));
+                events.say(
+                    "error",
+                    json!({"reason": format!("unknown command {action:?}")}),
+                );
             }
         }
         if events.closed.load(Ordering::Relaxed) {
@@ -458,7 +521,8 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
 /// sender's own client configuration. No network beyond loopback, no radio.
 async fn selftest() -> Result<(), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let dir = std::env::temp_dir().join(format!("nekodrop-airdrop-selftest-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("nekodrop-airdrop-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let result = async {
         let (made, _) = identity::self_signed(&dir).map_err(|e| format!("make identity: {e}"))?;
@@ -485,9 +549,10 @@ async fn selftest() -> Result<(), String> {
         let tcp = tokio::net::TcpStream::connect(addr)
             .await
             .map_err(|e| format!("connect: {e}"))?;
-        let name = rustls::pki_types::ServerName::try_from("selftest.local")
-            .map_err(|e| e.to_string())?;
-        let mut tls = tokio_rustls::TlsConnector::from(identity::client_config())
+        let name =
+            rustls::pki_types::ServerName::try_from("selftest.local").map_err(|e| e.to_string())?;
+        let client = identity::client_config().map_err(|e| format!("client config: {e}"))?;
+        let mut tls = tokio_rustls::TlsConnector::from(client)
             .connect(name, tcp)
             .await
             .map_err(|e| format!("handshake: {e}"))?;

@@ -335,7 +335,8 @@ impl Engine {
         let (code, data) = match (method, path) {
             ("GET", "info") => (200, self.info(false)),
             ("POST", "prepare-upload" | "register") => {
-                let limit = if path == "register" { 65536 } else { 4 << 20 };
+                // About 250 bytes per file: room for folders with tens of thousands of files (#657).
+                let limit = if path == "register" { 65536 } else { 16 << 20 };
                 match timeout(Duration::from_secs(30), body.collect(&mut w, limit))
                     .await?
                     .ok()
@@ -376,7 +377,7 @@ impl Engine {
         let mut files = BTreeMap::new();
         let mut list = vec![];
         let mut total = 0u64;
-        for (key, f) in entries.iter().take(10000) {
+        for (key, f) in entries {
             let id = f["id"].as_str().unwrap_or(key);
             if !f.is_object() || id.is_empty() || files.contains_key(id) {
                 continue;
@@ -667,6 +668,23 @@ mod tests {
             found.push(e["event"].clone())
         }
         assert_eq!(found, ["asked", "incoming", "lost", "peer", "peer_gone"]);
+    }
+
+    #[tokio::test]
+    async fn accepts_every_file_of_a_large_folder() {
+        let d = temp().unwrap();
+        let mut cfg = Config::new("receiver".into(), d.path().into());
+        cfg.take_all = true;
+        let (engine, mut events) = Engine::new(cfg, Identity::load(None).unwrap(), 0);
+        let files: serde_json::Map<String, Value> = (0..13_000)
+            .map(|i| (format!("id{i}"), json!({"fileName": format!("album/{i}.webp"), "size": 1})))
+            .collect();
+        let (code, reply) = engine
+            .prepare(json!({"files": files}), IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await;
+        assert_eq!(code, 200);
+        assert_eq!(reply["files"].as_object().unwrap().len(), 13_000);
+        assert_eq!(events.try_recv().unwrap()["files"].as_array().unwrap().len(), 13_000);
     }
 
     #[tokio::test]

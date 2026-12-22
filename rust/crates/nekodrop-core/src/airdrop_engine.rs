@@ -112,8 +112,16 @@ pub fn ensure_service_id(service_id: &mut String) -> bool {
 /// True when `identity_dir` holds all three required Apple ID identity files
 /// (`certificate.der`, `key.pk8.der`, `validation_record.cms`).
 pub fn has_apple_identity(identity_dir: &Path) -> bool {
+    let protected = identity_dir
+        .parent()
+        .is_some_and(crate::identity::is_tpm_profile);
+    let key = if protected {
+        crate::identity::APPLE_TPM_KEY
+    } else {
+        "key.pk8.der"
+    };
     identity_dir.join("certificate.der").is_file()
-        && identity_dir.join("key.pk8.der").is_file()
+        && identity_dir.join(key).is_file()
         && identity_dir.join("validation_record.cms").is_file()
 }
 
@@ -179,7 +187,11 @@ pub fn build_launch_spec(binary: PathBuf, options: &AirdropOptions) -> AirdropLa
     }
     if options.apple_id_on {
         if let Some(dir) = options.identity_dir.as_deref() {
-            if has_apple_identity(dir) {
+            let protected = dir.parent().is_some_and(crate::identity::is_tpm_profile);
+            if protected {
+                env.push(("NEKODROP_REQUIRE_TPM_IDENTITY".into(), "1".into()));
+            }
+            if protected || has_apple_identity(dir) {
                 env.push((
                     "NEKODROP_IDENTITY".to_string(),
                     dir.to_string_lossy().into_owned(),
@@ -700,6 +712,36 @@ mod tests {
             AirdropEngine::start(&root, &opts),
             Err(AirdropError::BinaryNotFound)
         ));
+    }
+
+    #[test]
+    fn protected_profile_never_selects_legacy_or_launches_anonymously_when_incomplete() {
+        let root = test_dir("protected-launch-spec");
+        let legacy = root.join("appleid/identity");
+        fs::create_dir_all(&legacy).unwrap();
+        for file in ["certificate.der", "validation_record.cms", "key.pk8.der"] {
+            fs::write(legacy.join(file), b"fixture").unwrap();
+        }
+        assert_eq!(crate::identity::apple_identity_dir(&root), legacy);
+        let protected = root
+            .join(crate::identity::APPLE_TPM_PROFILE)
+            .join("identity");
+        fs::create_dir_all(&protected).unwrap();
+        assert_eq!(crate::identity::apple_identity_dir(&root), protected);
+        assert!(!has_apple_identity(&protected));
+        let settings = &mut Settings {
+            apple_id_on: true,
+            receive: "contacts".into(),
+            ..Default::default()
+        };
+        let opts = AirdropOptions::from_settings(settings, false, Some(protected.clone()));
+        let env = build_launch_spec(root.join("nekodrop-engine.exe"), &opts).env;
+        assert!(env.contains(&("NEKODROP_REQUIRE_TPM_IDENTITY".into(), "1".into())));
+        assert!(env.contains(&(
+            "NEKODROP_IDENTITY".into(),
+            protected.to_string_lossy().into_owned()
+        )));
+        assert!(env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
     }
 
     #[test]

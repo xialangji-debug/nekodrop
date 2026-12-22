@@ -12,6 +12,7 @@ path = "src/bin/engine.rs"
 
 [dependencies]
 nekodrop-transfer.workspace = true
+nekodrop-appleid-tpm = { path = "../nekodrop-appleid-tpm" }
 base64.workspace = true
 hex.workspace = true
 regex.workspace = true

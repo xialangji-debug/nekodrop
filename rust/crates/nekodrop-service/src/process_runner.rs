@@ -347,6 +347,12 @@ pub fn probe_awdld_high_throughput(exe: &Path) -> bool {
     takes
 }
 
+/// An older or independently built awdld may not support the rotation opt-out.
+pub fn probe_awdld_no_rotation(exe: &Path) -> bool {
+    run_awdld_probe(exe, &["-R", "-Z"], AWDLD_PROBE_TIMEOUT)
+        .is_some_and(|usage| usage.contains("[-R]") && !usage.contains("option -- R"))
+}
+
 /// Probes whether `exe` (`awdld.exe`) accepts `-a <mac>` without using the cache.
 pub fn probe_awdld_fixed_address_uncached(exe: &Path) -> bool {
     match run_awdld_probe(exe, &["-a", "02:00:00:00:00:00", "-Z"], AWDLD_PROBE_TIMEOUT) {

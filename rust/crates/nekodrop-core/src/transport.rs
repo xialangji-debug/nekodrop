@@ -124,7 +124,7 @@ impl Launch {
             }),
             detect: Box::new(Readiness::yes),
             sends_urls: self.plugin.as_ref().map_or_else(
-                || matches!(self.name.as_str(), "airdrop" | "localsend" | "quickshare"),
+                || matches!(self.name.as_str(), "airdrop" | "localsend" | "quickshare" | "mtav1"),
                 |p| p.sends_urls(),
             ),
             untrusted_names: self.name != "airdrop",
@@ -787,5 +787,18 @@ mod tests {
         };
         other.notify_service_state(&state);
         assert!(other.session.service_state.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn mtav1_builtin_spec_enables_send_urls() {
+        let launch = Launch {
+            name: "mtav1".into(),
+            app: PathBuf::new(),
+            plugin: None,
+            events: broadcast::channel(1).0,
+            tasks: Default::default(),
+            gate: Default::default(),
+        };
+        assert!(launch.spec().sends_urls);
     }
 }

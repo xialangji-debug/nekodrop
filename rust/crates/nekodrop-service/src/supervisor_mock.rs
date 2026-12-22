@@ -296,7 +296,10 @@ impl HardwareBackend for MockHardwareBackend {
         m.generation = g;
         Ok(())
     }
-    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, _: u64) -> Result<()> {
+    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, no_rotation: bool, _: u64) -> Result<()> {
+        if no_rotation {
+            self.record("awdld -R");
+        }
         self.record("awdld");
         self.state().awdl = true;
         Ok(())
@@ -1025,6 +1028,46 @@ fn boot(s: &Supervisor, h: &MockHardwareBackend, t: Instant) {
     s.tick(t);
     assert_eq!(s.snapshot()["radio"], "on")
 }
+#[test]
+fn only_concurrent_be200_and_be201_disable_awdl_rotation() {
+    use crate::card_catalog::match_active;
+    for (id, fixed) in [
+        (r"PCI\VEN_8086&DEV_7740&SUBSYS_00E48086", true),
+        (r"PCI\VEN_8086&DEV_A840&SUBSYS_00E08086", true),
+        (r"PCI\VEN_8086&DEV_7740&SUBSYS_01108086", false), // AX203
+        (r"PCI\VEN_8086&DEV_A840&SUBSYS_00948086", false), // AX211
+        (r"PCI\VEN_8086&DEV_272B", true), // BE200
+        (r"PCI\VEN_8086&DEV_E440", false), // BE211
+    ] {
+        for mode in [NetMode::Concurrent, NetMode::OnDemand] {
+            let h = Arc::new(MockHardwareBackend::with_profile(match_active(id).unwrap()));
+            h.state().current = Some(WlanNetwork {
+                ssid: "Home".into(),
+                channel: 36,
+                passphrase: Some("password".into()),
+                ..Default::default()
+            });
+            let cfg = ServiceConfig { mode, ..Default::default() };
+            let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+            let t = Instant::now();
+            if mode == NetMode::Concurrent {
+                boot(&s, &h, t);
+            } else {
+                s.boot();
+                s.tick(t);
+                s.dispatch(1, &json!({"do":"wake"}), t);
+                s.tick(t);
+                h.line("ready on channel 6");
+                s.tick(t + sec(1));
+            }
+            let m = h.state();
+            assert!(m.awdl, "{id} {mode:?}");
+            assert_eq!(m.ops.iter().any(|op| op == "awdld -R"),
+                       fixed && mode == NetMode::Concurrent, "{id} {mode:?}");
+        }
+    }
+}
+
 /// awdld without IPv6 on awdl0: looked into once, and started again once mended (#504).
 #[cfg_attr(test, test)]
 fn awdl_ipv6_is_mended_once() {

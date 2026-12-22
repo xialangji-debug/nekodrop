@@ -405,6 +405,7 @@ int main(int argc, char **argv) {
   }
 
   Mailbox inbox;
+  iwx_listener::InitialAddress initial_address;
   std::atomic<bool> ready{false}, failed{false};
   std::atomic<bool> client_connected{false};
   uint8_t bssid_filter[6] = {};
@@ -1400,6 +1401,8 @@ int main(int argc, char **argv) {
     };
     uint16_t mgmt_seq = 0;
     uint64_t ba_answers = 0, ba_declined = 0;
+    if constexpr (std::is_same_v<Dev, IwxDevice>)
+      initial_address.pending = sta && dev.card().wait_for_awdl_address;
     ready = true;
     log_line("ready on channel " + std::to_string(opt.channel) + ", waiting for a client");
 
@@ -2411,6 +2414,14 @@ int main(int argc, char **argv) {
       if (now - last_health >= 1000) {
         last_health = now;
         dev.check_health();
+        if constexpr (std::is_same_v<Dev, IwxDevice>) {
+          if (initial_address.timed_out(dev.listener_waiting_after_association(), client_connected, now)) {
+            log_line("timed out waiting for the initial AWDL address; stopping for service retry");
+            failed = true;
+            g_stop = true;
+            break;
+          }
+        }
       }
       if (now - last_report >= 5000) {
         last_report = now;
@@ -2574,7 +2585,8 @@ int main(int argc, char **argv) {
       }
       payload.resize(header.length);
       if (header.length && !pipe.read_exact(payload.data(), header.length)) break;
-      if (inbox.size() > 4096) continue; /* the card is not keeping up: drop */
+      const bool address = header.type == RADIO_LINK_SET_ADDRESS && header.length == 6;
+      if (!initial_address.admit(address, inbox.size())) continue;
       inbox.push({header.type, std::move(payload)});
       payload = std::vector<uint8_t>();
     }

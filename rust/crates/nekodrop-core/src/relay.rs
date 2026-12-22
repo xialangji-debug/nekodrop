@@ -159,7 +159,20 @@ impl RelayRule {
 /// Relay forwarding and rule evaluation helpers.
 pub struct Relay;
 
+fn is_text_attachment(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+}
+
 impl Relay {
+    /// Link actions on a received text file must not replace the attachment with its URL.
+    pub fn items_to_send(url: &str, files: Vec<String>) -> Vec<String> {
+        if !url.is_empty() && !files.iter().any(|p| is_text_attachment(Path::new(p))) {
+            vec![url.to_owned()]
+        } else {
+            files
+        }
+    }
+
     /// Computes files to pass on and temp files to remove if not keeping a local copy.
     /// Excludes URL files and substitutes converted JPGs for HEIC sources.
     pub fn files_to_forward(
@@ -173,7 +186,9 @@ impl Relay {
             let full = folder.join(name);
             let s = full.to_string_lossy().to_string();
             let key = s.to_ascii_lowercase();
-            if seen.insert(key) && TransferHistory::try_read_url_file(&full).is_empty() {
+            if seen.insert(key)
+                && (is_text_attachment(&full) || TransferHistory::try_read_url_file(&full).is_empty())
+            {
                 received.push(s);
             }
         }
@@ -347,6 +362,15 @@ mod tests {
     }
 
     #[test]
+    fn relay_preserves_text_even_when_the_ui_offers_link_actions() {
+        let url = "https://example.org/abc";
+        assert_eq!(Relay::items_to_send(url, vec!["link.TXT".into()]), ["link.TXT"]);
+        assert_eq!(Relay::items_to_send(url, vec!["link.url".into()]), [url]);
+        assert_eq!(Relay::items_to_send(url, vec![]), [url]);
+        assert_eq!(Relay::items_to_send("", vec!["a.txt".into(), "b.jpg".into()]), ["a.txt", "b.jpg"]);
+    }
+
+    #[test]
     fn relay_files_to_forward_skips_url_and_maps_heic() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-tmp")
@@ -356,6 +380,8 @@ mod tests {
 
         let heic = dir.join("IMG_1.HEIC");
         let jpg = dir.join("IMG_1.jpg");
+        let txt = dir.join("share.TXT");
+        fs::write(&txt, "https://example.com/").unwrap();
         let url = dir.join("link.url");
         fs::write(&heic, b"heic").unwrap();
         fs::write(&jpg, b"jpg").unwrap();
@@ -371,10 +397,11 @@ mod tests {
             "IMG_1.HEIC".into(),
             "IMG_1.HEIC".into(),
             "link.url".into(),
+            "share.TXT".into(),
         ];
         let (files, temp) = Relay::files_to_forward(&dir, &names, &converted);
-        assert_eq!(files, vec![jpg.to_string_lossy().to_string()]);
-        assert_eq!(temp.len(), 2);
+        assert_eq!(files, vec![jpg.to_string_lossy().to_string(), txt.to_string_lossy().to_string()]);
+        assert_eq!(temp.len(), 3);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -15,57 +15,82 @@ static void expect(int ok, const char *what) {
 	}
 }
 
+/* One Windows connect to an awake peer (4 of 16 slots, Action frames advancing):
+ * SYNs at 0s, 1s, 3s, 7s and 15s. Returns the number of the SYN that fired, or 0. */
+static int run_connect(struct bh_watchdog *wd, const uint8_t mac[6], uint64_t from, int rssi) {
+	const uint64_t syn[] = {0, 1000000ULL, 3000000ULL, 7000000ULL, 15000000ULL};
+	for (int i = 0; i < 5; i++)
+		if (bh_watchdog_on_tx(wd, mac, from + syn[i], from + syn[i] - 50000ULL, 4, rssi))
+			return i + 1;
+	return 0;
+}
+
 int main(void) {
 	const uint8_t peer_a[6] = {0x4e, 0xa6, 0x2c, 0x07, 0x85, 0x30};
 	const uint8_t peer_b[6] = {0x62, 0x11, 0x22, 0x33, 0x44, 0x55};
 	struct bh_watchdog wd;
 
-	/* 1. Cold/idle black hole: TCP SYN at 0s, 1s, 3s while peer MIFs advance -> fires at 3s */
+	/* 1. Awake black hole: one connect fires at its last SYN, 15s after the first */
 	bh_watchdog_init(&wd, 1);
-	expect(bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 10000000ULL, -45) == 0,
-	       "tx #1 at t=0 does not fire");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 11000000ULL, 10950000ULL, -45) == 0,
-	       "tx #2 at t=1s does not fire");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 13000000ULL, 12950000ULL, -45) == 1,
-	       "tx #3 at t=3s with advancing peer MIF fires rotation");
-	expect(wd.trigger_tx == 3u && wd.trigger_elapsed_us == 3000000ULL,
+	expect(run_connect(&wd, peer_a, 10000000ULL, -45) == 5, "last SYN of one connect fires rotation");
+	expect(wd.trigger_tx == 5u && wd.trigger_elapsed_us == 15000000ULL,
 	       "trigger snapshot records count and elapsed");
-	bh_watchdog_note_rotated(&wd, 13000000ULL);
+	bh_watchdog_note_rotated(&wd, 25000000ULL);
 	expect(wd.rotate_count == 1u, "rotate_count increments on success");
 
-	/* 2. Anti-flap 15 s cooldown: immediate post-rotation silence does NOT re-fire */
-	for (uint64_t t = 14000000ULL; t <= 27000000ULL; t += 1000000ULL) {
-		expect(bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, -45) == 0,
-		       "cooldown suppresses rotation for 15s");
+	/* 1b. Idle iPhone (1 of 16 slots) with a tx every 2s for 10 min never rotates; once it
+	 *     is awake and black-holed, the idle phase does not delay the rotation */
+	bh_watchdog_init(&wd, 1);
+	for (uint64_t t = 10000000ULL; t < 610000000ULL; t += 2000000ULL) {
+		expect(bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, 1, -45) == 0,
+		       "SYN retries to an idle iPhone never trigger rotation");
 	}
-	/* After 15 s cooldown (t=28.5s), sustained unanswered TX can fire again */
-	expect(bh_watchdog_on_tx(&wd, peer_a, 28500000ULL, 28450000ULL, -45) == 1,
-	       "rotation allowed again once 15s cooldown elapses");
-	bh_watchdog_note_rotated(&wd, 28500000ULL);
+	expect(run_connect(&wd, peer_a, 610000000ULL, -45) == 5,
+	       "black hole after a long idle phase fires within one connect");
+	/* 3 slots (deep-idle iPhone Air) count, 2 do not */
+	for (int slots = 2; slots <= 3; slots++) {
+		int fired = 0;
+		bh_watchdog_init(&wd, 1);
+		for (uint64_t t = 10000000ULL; t <= 24000000ULL; t += 1000000ULL)
+			fired |= bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, slots, -45);
+		expect(fired == (slots == 3), "3 of 16 slots count as awake, 2 do not");
+	}
+
+	/* 2. Anti-flap cooldown (30 s after two fruitless rotations): post-rotation silence does NOT re-fire */
+	bh_watchdog_init(&wd, 1);
+	bh_watchdog_note_rotated(&wd, 12000000ULL);
+	bh_watchdog_note_rotated(&wd, 13000000ULL);
+	for (uint64_t t = 14000000ULL; t <= 42000000ULL; t += 1000000ULL) {
+		expect(bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, 4, -45) == 0,
+		       "cooldown suppresses rotation for 30s");
+	}
+	/* After 30 s cooldown (t=43.5s), sustained unanswered TX can fire again */
+	expect(bh_watchdog_on_tx(&wd, peer_a, 43500000ULL, 43450000ULL, 4, -45) == 1,
+	       "rotation allowed again once 30s cooldown elapses");
 
 	/* 3. Asleep / out-of-range peer (peer_last_action_us frozen) NEVER triggers rotation */
 	bh_watchdog_init(&wd, 1);
-	for (uint64_t t = 50000000ULL; t <= 60000000ULL; t += 500000ULL) {
-		expect(bh_watchdog_on_tx(&wd, peer_a, t, 49900000ULL, -45) == 0,
+	for (uint64_t t = 50000000ULL; t <= 70000000ULL; t += 500000ULL) {
+		expect(bh_watchdog_on_tx(&wd, peer_a, t, 49900000ULL, 4, -45) == 0,
 		       "frozen peer action timestamp never triggers rotation");
 	}
 
 	/* 4. Normal reply (bh_watchdog_on_rx) resets burst and protects active transfers */
 	bh_watchdog_init(&wd, 1);
 	bh_watchdog_on_rx(&wd, 100000000ULL);
-	/* 4 TX over 4.5 s right after RX must NOT trigger (active threshold is 5 TX / 15 s) */
-	expect(bh_watchdog_on_tx(&wd, peer_a, 101000000ULL, 100950000ULL, -48) == 0, "active tx #1");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 102000000ULL, 101950000ULL, -48) == 0, "active tx #2");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 103500000ULL, 103450000ULL, -48) == 0, "active tx #3");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 105500000ULL, 105450000ULL, -48) == 0,
+	/* 4 TX over 4.5 s right after RX must NOT trigger (threshold is 4 TX / 14 s) */
+	expect(bh_watchdog_on_tx(&wd, peer_a, 101000000ULL, 100950000ULL, 4, -48) == 0, "active tx #1");
+	expect(bh_watchdog_on_tx(&wd, peer_a, 102000000ULL, 101950000ULL, 4, -48) == 0, "active tx #2");
+	expect(bh_watchdog_on_tx(&wd, peer_a, 103500000ULL, 103450000ULL, 4, -48) == 0, "active tx #3");
+	expect(bh_watchdog_on_tx(&wd, peer_a, 105500000ULL, 105450000ULL, 4, -48) == 0,
 	       "transient 4.5s RF dip during active transfer does NOT kill socket");
 	/* #478: the iPhone left the channel for 6-9 s during a transfer and came back */
-	expect(bh_watchdog_on_tx(&wd, peer_a, 107300000ULL, 107250000ULL, -48) == 0,
+	expect(bh_watchdog_on_tx(&wd, peer_a, 107300000ULL, 107250000ULL, 4, -48) == 0,
 	       "6.3 s pause during a transfer does NOT change the address");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 112000000ULL, 111950000ULL, -48) == 0,
+	expect(bh_watchdog_on_tx(&wd, peer_a, 112000000ULL, 111950000ULL, 4, -48) == 0,
 	       "nor does an 11 s pause, though the last RX is 12 s old");
 	/* Sustained 15 s + 5 TX during active session DOES heal */
-	expect(bh_watchdog_on_tx(&wd, peer_a, 116100000ULL, 116050000ULL, -48) == 1,
+	expect(bh_watchdog_on_tx(&wd, peer_a, 116100000ULL, 116050000ULL, 4, -48) == 1,
 	       "sustained 15 s active-session black hole does trigger rotation");
 
 	/* 4b. Rotations that bring no reply get rarer: 15, 30, 60, 120, 120 s; a reply resets that */
@@ -73,7 +98,7 @@ int main(void) {
 	uint64_t last = 0, want[] = {0, 15, 30, 60, 120, 120};
 	int seen = 0;
 	for (uint64_t t = 10000000ULL; seen < 6 && t < 700000000ULL; t += 1000000ULL) {
-		if (!bh_watchdog_on_tx(&wd, peer_a, t, t, -31))
+		if (!bh_watchdog_on_tx(&wd, peer_a, t, t, 4, -31))
 			continue;
 		expect(last == 0 || t - last == want[seen] * 1000000ULL, "fruitless rotations back off");
 		bh_watchdog_note_rotated(&wd, t);
@@ -91,113 +116,119 @@ int main(void) {
 
 	/* 5. Failure backoff: failed rotation does NOT consume 15s cooldown, backs off 5s */
 	bh_watchdog_init(&wd, 1);
-	bh_watchdog_on_tx(&wd, peer_a, 20000000ULL, 20000000ULL, -50);
-	bh_watchdog_on_tx(&wd, peer_a, 21000000ULL, 21000000ULL, -50);
-	expect(bh_watchdog_on_tx(&wd, peer_a, 23000000ULL, 23000000ULL, -50) == 1, "initial trigger");
+	expect(run_connect(&wd, peer_a, 8000000ULL, -50) == 5, "initial trigger");
 	bh_watchdog_note_failed(&wd, 23000000ULL);
 	expect(wd.rotate_count == 0u, "failed rotation does not increment rotate_count");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 25000000ULL, 25000000ULL, -50) == 0,
+	expect(bh_watchdog_on_tx(&wd, peer_a, 25000000ULL, 25000000ULL, 4, -50) == 0,
 	       "5s fail backoff suppresses immediate spin");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 28500000ULL, 28500000ULL, -50) == 1,
+	expect(bh_watchdog_on_tx(&wd, peer_a, 28500000ULL, 28500000ULL, 4, -50) == 1,
 	       "retries cleanly after 5s fail backoff");
 
-	/* 6. Isolated sparse packets (>15 s apart) expire and NEVER false-trigger */
+	/* 6. Isolated sparse packets (>10 s apart) expire and NEVER false-trigger */
 	bh_watchdog_init(&wd, 1);
-	expect(bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 10000000ULL, -45) == 0, "sparse #1");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 30000000ULL, 30000000ULL, -45) == 0, "sparse #2");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 50000000ULL, 50000000ULL, -45) == 0,
-	       "sparse packets >15s apart never accumulate into false black hole");
+	expect(bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 10000000ULL, 4, -45) == 0, "sparse #1");
+	expect(bh_watchdog_on_tx(&wd, peer_a, 30000000ULL, 30000000ULL, 4, -45) == 0, "sparse #2");
+	expect(bh_watchdog_on_tx(&wd, peer_a, 50000000ULL, 50000000ULL, 4, -45) == 0,
+	       "sparse packets >10s apart never accumulate into false black hole");
+
+	/* 6b. One counted tx, 13s idle (1 slot), then 3 quick ones as the peer wakes: no rotation */
+	bh_watchdog_init(&wd, 1);
+	expect(bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 9950000ULL, 4, -45) == 0, "tx before the idle phase");
+	for (uint64_t t = 11000000ULL; t <= 23000000ULL; t += 1000000ULL)
+		expect(bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, 1, -45) == 0, "tx while idle");
+	for (uint64_t t = 24000000ULL; t <= 25000000ULL; t += 500000ULL)
+		expect(bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, 4, -45) == 0,
+		       "a peer that just woke up is not a black hole");
+
+	/* 6c. A schedule that flips between 4 slots and 1 every 4s still heals */
+	int flips = 0;
+	bh_watchdog_init(&wd, 1);
+	for (uint64_t t = 10000000ULL; t <= 26000000ULL; t += 1000000ULL)
+		flips |= bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, (t / 4000000ULL) % 2u ? 1 : 4, -45);
+	expect(flips == 1, "short idle phases do not start over");
 
 	/* 7. Multi-peer isolation: peer_a silence + peer_b single TX never crosses state */
 	bh_watchdog_init(&wd, 1);
-	expect(bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 10000000ULL, -45) == 0, "peer_a #1");
-	expect(bh_watchdog_on_tx(&wd, peer_a, 11000000ULL, 10000000ULL, -45) == 0, "peer_a #2 stale");
-	/* peer_b first TX at t=13s must NOT inherit peer_a's t=10s first_tx_us */
-	expect(bh_watchdog_on_tx(&wd, peer_b, 13000000ULL, 12950000ULL, -45) == 0,
+	for (uint64_t t = 10000000ULL; t <= 23000000ULL; t += 1000000ULL)
+		expect(bh_watchdog_on_tx(&wd, peer_a, t, t - 50000ULL, 4, -45) == 0, "peer_a before 14s");
+	/* peer_b first TX at t=25s must NOT inherit peer_a's t=10s first_tx_us */
+	expect(bh_watchdog_on_tx(&wd, peer_b, 25000000ULL, 24950000ULL, 4, -45) == 0,
 	       "peer_b does not inherit peer_a elapsed time");
 
 	/* 8. Disabled (-R) never triggers */
 	bh_watchdog_init(&wd, 0);
 	for (uint64_t t = 10000000ULL; t <= 30000000ULL; t += 500000ULL) {
-		expect(bh_watchdog_on_tx(&wd, peer_a, t, t, -45) == 0, "disabled watchdog never fires");
+		expect(bh_watchdog_on_tx(&wd, peer_a, t, t, 4, -45) == 0, "disabled watchdog never fires");
 	}
 
 	/* 9. Weak-signal distant peer (-84..-69 dBm, e.g. another room / neighbor fluttering
 	 *    to -72 dBm) NEVER triggers global MAC rotation, while unknown RSSI (0 / -127)
 	 *    and close RSSI (-68..-40) still work. */
 	bh_watchdog_init(&wd, 1);
-	for (uint64_t t = 10000000ULL; t <= 20000000ULL; t += 1000000ULL) {
-		expect(bh_watchdog_on_tx(&wd, peer_b, t, t - 20000ULL, -84) == 0,
-		       "weak -84 dBm peer never triggers global MAC rotation");
-	}
+	expect(run_connect(&wd, peer_b, 10000000ULL, -84) == 0,
+	       "weak -84 dBm peer never triggers global MAC rotation");
 	bh_watchdog_init(&wd, 1);
-	for (uint64_t t = 10000000ULL; t <= 16000000ULL; t += 1000000ULL) {
-		expect(bh_watchdog_on_tx(&wd, peer_b, t, t - 20000ULL, -72) == 0,
-		       "neighbor fluttering to -72 dBm never triggers global MAC rotation");
-	}
+	expect(run_connect(&wd, peer_b, 10000000ULL, -72) == 0,
+	       "neighbor fluttering to -72 dBm never triggers global MAC rotation");
 	bh_watchdog_init(&wd, 1);
-	for (uint64_t t = 10000000ULL; t <= 16000000ULL; t += 1000000ULL) {
-		expect(bh_watchdog_on_tx(&wd, peer_b, t, t - 20000ULL, -69) == 0,
-		       "just-below-threshold -69 dBm peer never triggers global MAC rotation");
-	}
+	expect(run_connect(&wd, peer_b, 10000000ULL, -69) == 0,
+	       "just-below-threshold -69 dBm peer never triggers global MAC rotation");
 	/* Once the same peer moves into the room (-60 dBm), protection activates cleanly */
-	expect(bh_watchdog_on_tx(&wd, peer_b, 30000000ULL, 30000000ULL, -60) == 0, "close peer #1");
-	expect(bh_watchdog_on_tx(&wd, peer_b, 31000000ULL, 30950000ULL, -60) == 0, "close peer #2");
-	expect(bh_watchdog_on_tx(&wd, peer_b, 33000000ULL, 32950000ULL, -60) == 1,
+	expect(run_connect(&wd, peer_b, 30000000ULL, -60) == 5,
 	       "moved-close -60 dBm peer heals cleanly");
 	/* Boundary -68 dBm and unavailable RSSI (0 and -127) remain enabled */
 	bh_watchdog_init(&wd, 1);
-	bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 10000000ULL, -68);
-	bh_watchdog_on_tx(&wd, peer_a, 11000000ULL, 10950000ULL, -68);
-	expect(bh_watchdog_on_tx(&wd, peer_a, 13000000ULL, 12950000ULL, -68) == 1,
+	expect(run_connect(&wd, peer_a, 10000000ULL, -68) == 5,
 	       "boundary -68 dBm peer triggers rotation");
 	bh_watchdog_init(&wd, 1);
-	bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 10000000ULL, 0);
-	bh_watchdog_on_tx(&wd, peer_a, 11000000ULL, 10950000ULL, 0);
-	expect(bh_watchdog_on_tx(&wd, peer_a, 13000000ULL, 12950000ULL, 0) == 1,
+	expect(run_connect(&wd, peer_a, 10000000ULL, 0) == 5,
 	       "unavailable RSSI (0) still allows rotation");
 	bh_watchdog_init(&wd, 1);
-	bh_watchdog_on_tx(&wd, peer_a, 10000000ULL, 10000000ULL, -127);
-	bh_watchdog_on_tx(&wd, peer_a, 11000000ULL, 10950000ULL, -127);
-	expect(bh_watchdog_on_tx(&wd, peer_a, 13000000ULL, 12950000ULL, -127) == 1,
+	expect(run_connect(&wd, peer_a, 10000000ULL, -127) == 5,
 	       "unavailable RSSI (-127 sentinel) still allows rotation");
 
-	/* 10. Randomized sequence invariant test (500 steps):
+	/* 10. Randomized sequence invariant test (5000 steps):
 	 *     - Never fires within 15s of previous rotation
-	 *     - Never fires if peer_last_action_us < first_tx_us + 1s
+	 *     - Never fires on a stale Action frame or fewer than 3 slots
+	 *     - Never fires within 14s of unicast RX
 	 *     - Never fires when peer_rssi is in (-127, -68)
 	 *     - Never fires on healthy periodic RX (<1s RTT) */
 	bh_watchdog_init(&wd, 1);
 	uint32_t rng = 0x51a7c0deu;
 	uint64_t now = 1000000ULL;
 	uint64_t last_rot = 0;
-	for (int step = 0; step < 500; step++) {
+	for (int step = 0; step < 5000; step++) {
 		rng = rng * 1664525u + 1013904223u;
 		now += 100000ULL + (rng % 900000ULL);
 		const uint8_t *dst = (rng & 1u) ? peer_a : peer_b;
-		if ((rng % 5u) == 0) {
+		if ((rng % 97u) == 0) {
 			bh_watchdog_on_rx(&wd, now);
 			continue;
 		}
-		uint64_t peer_act = (rng & 2u) ? (now - 30000ULL) : 0ULL;
-		int rssi = (rng & 4u) ? -84 : -48;
-		int fired = bh_watchdog_on_tx(&wd, dst, now, peer_act, rssi);
+		uint64_t peer_act = ((rng >> 8) & 3u) ? (now - 30000ULL) : (now - 2500000ULL);
+		int slots = (int) ((rng >> 16) % 9u);
+		int rssi = ((rng >> 12) & 3u) ? -48 : -84;
+		int fired = bh_watchdog_on_tx(&wd, dst, now, peer_act, slots, rssi);
 		if (fired) {
 			expect(last_rot == 0 || (now - last_rot) >= BH_WD_COOLDOWN_US,
 			       "random invariant: respects 15s cooldown");
-			expect(peer_act != 0ULL, "random invariant: requires fresh peer action");
+			expect(now - peer_act <= BH_WD_ACTION_FRESH_US && slots >= BH_WD_MIN_SLOTS,
+			       "random invariant: requires an awake peer");
+			expect(wd.last_rx_us == 0 || now - wd.last_rx_us >= BH_WD_MIN_ELAPSED_US,
+			       "random invariant: never fires within 14s of unicast RX");
 			expect(rssi >= BH_WD_MIN_RSSI_DBM, "random invariant: never fires on weak RSSI");
 			bh_watchdog_note_rotated(&wd, now);
 			last_rot = now;
 		}
 	}
+	expect(wd.rotate_count > 0u, "random sequence reaches rotations");
 
 	/* Healthy continuous ping/TCP with 200ms replies: 0 rotations over 200 steps */
 	bh_watchdog_init(&wd, 1);
 	now = 1000000ULL;
 	for (int i = 0; i < 200; i++) {
 		now += 500000ULL;
-		expect(bh_watchdog_on_tx(&wd, peer_a, now, now, -45) == 0, "healthy tx never rotates");
+		expect(bh_watchdog_on_tx(&wd, peer_a, now, now, 4, -45) == 0, "healthy tx never rotates");
 		now += 200000ULL;
 		bh_watchdog_on_rx(&wd, now);
 	}

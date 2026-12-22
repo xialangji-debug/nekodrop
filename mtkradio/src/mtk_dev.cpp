@@ -60,6 +60,15 @@ uint8_t center_channel_for(uint8_t ch, unsigned width_mhz) {
   return ch;
 }
 
+/* The firmware's answer to a unified command (mt76_connac_mcu_uni_event, read as
+ * mt7921_mcu_parse_response does): 0 is success, ~0 an event that is not this command's. */
+uint32_t uni_event_status(const uint8_t *rsp, size_t len, uint16_t cid) {
+  if (len < sizeof(MtkMcuRxd) + 8 || rsp[sizeof(MtkMcuRxd)] != cid) return ~0u;
+  uint32_t status;
+  std::memcpy(&status, rsp + sizeof(MtkMcuRxd) + 4, sizeof(status));
+  return status;
+}
+
 /* Map CCK rate (in 500 kbps units: 2, 4, 11, 22) to Connac2 TX rate encoding. */
 uint16_t cck_rate_val(unsigned mbps_x2) {
   const uint8_t idx = mbps_x2 >= 22 ? 3 : mbps_x2 >= 11 ? 2 : mbps_x2 >= 4 ? 1 : 0;
@@ -740,6 +749,17 @@ bool MtkDevice::dma_init(std::string &error) {
   if (!alloc_rx_ring(_rx_mcu_wa, MT_RX_MCU_WA_RING_BASE, rx_mcu_wa_n, error)) return false;
   if (!alloc_rx_ring(_rx_data, MT_RX_DATA_RING_BASE, rx_data_n, error)) return false;
 
+  /* A second page per TX BA token slot, from what the rings left. Without enough of them
+   * the radio keeps to A-MSDUs of one page. */
+  _long_tx_amsdu = chip_uses_long_tx_amsdu(_chip_id);
+  for (size_t i = 0; i < kTxBaTokenSlots && _long_tx_amsdu; i++) {
+    _tx_ba_bufs2[i] = _dma.alloc_page();
+    if (!_tx_ba_bufs2[i]) {
+      _long_tx_amsdu = false;
+      log("no 32-bit DMA pages left for long TX A-MSDUs; sending pairs only");
+    }
+  }
+
   _dma.trim();
   log("WFDMA rings allocated (" + std::to_string(_dma.pages_used()) + " pages used)");
 
@@ -944,7 +964,7 @@ bool MtkDevice::mcu_send(uint8_t cid, uint8_t ext_cid, uint8_t set_query,
 }
 
 bool MtkDevice::mcu_send_uni(uint16_t cid, const void *payload, size_t len,
-                             bool wait_rsp, unsigned timeout_ms) {
+                             bool wait_rsp, unsigned timeout_ms, uint32_t *status) {
   if (!_dma_running) return false;
   _mcu_seq = (_mcu_seq + 1) & 0x0fu;
   if (_mcu_seq == 0) _mcu_seq = 1;
@@ -975,7 +995,9 @@ bool MtkDevice::mcu_send_uni(uint16_t cid, const void *payload, size_t len,
   if (!wait_rsp) return true;
 
   std::vector<uint8_t> rsp;
-  return mcu_wait_response(seq, rsp, timeout_ms);
+  if (!mcu_wait_response(seq, rsp, timeout_ms)) return false;
+  if (status) *status = uni_event_status(rsp.data(), rsp.size(), cid);
+  return true;
 }
 
 bool MtkDevice::mcu_send_scatter(const uint8_t *data, size_t len, std::string &error) {
@@ -1510,6 +1532,12 @@ bool MtkDevice::set_address(const uint8_t address[6]) {
     return false;
   }
 
+  if (uses_he_basic_bss()) {
+    uint32_t status = 0;
+    if (!send_bss_he_basic(status)) log("WARNING: BSS_INFO_UPDATE (HE basic) failed");
+    else if (status) log("WARNING: BSS_INFO_UPDATE (HE basic) refused, status " + hex32(status));
+  }
+
   /* UNI_BSS_INFO_RLM (20 B): publish operating channel, 80 MHz center, and 2x2 streams (Connac2). */
   if (uses_infra_tx_ba()) {
     (void)send_bss_rlm(_channel, _width_mhz);
@@ -1804,6 +1832,34 @@ bool MtkDevice::mcu_set_chan_cmd(uint8_t ext_cid, uint8_t ch, unsigned width_mhz
   return mcu_send(MCU_CMD_EXT_CID, ext_cid, MCU_Q_SET, &req, sizeof(req), true, nullptr, timeout);
 }
 
+/* UNI_BSS_INFO_HE_BASIC (16 B), the TLV of mt76_connac_mcu_uni_bss_he_tlv with its default PE
+ * duration and RTS threshold, and 2SS HE MCS 0-11 at 80 MHz. 160 and 80+80 MHz are marked
+ * unsupported, and mt76's BSS_COLOR TLV is left out: AWDL has no BSS color. */
+bool MtkDevice::send_bss_he_basic(uint32_t &status) {
+#pragma pack(push, 1)
+  struct {
+    uint8_t bss_idx;
+    uint8_t pad[3];
+    uint16_t tag;
+    uint16_t len;
+    uint16_t he_rts_thres;
+    uint8_t he_pe_duration;
+    uint8_t su_disable;
+    uint16_t max_nss_mcs[3]; /* 80, 160, 80+80 MHz */
+    uint8_t rsv[2];
+  } req{};
+#pragma pack(pop)
+  req.bss_idx = 0;
+  req.tag = UNI_BSS_INFO_HE_BASIC;
+  req.len = 16;
+  req.he_rts_thres = 1023; /* DEFAULT_HE_DURATION_RTS_THRES: off */
+  req.he_pe_duration = 4;  /* DEFAULT_HE_PE_DURATION */
+  req.max_nss_mcs[0] = 0xfffau;
+  req.max_nss_mcs[1] = 0xffffu;
+  req.max_nss_mcs[2] = 0xffffu;
+  return mcu_send_uni(MCU_UNI_CMD_BSS_INFO_UPDATE, &req, sizeof(req), true, 3000, &status);
+}
+
 bool MtkDevice::send_bss_rlm(uint8_t ch, unsigned width_mhz) {
 #pragma pack(push, 1)
   struct BssRlmReq {
@@ -2011,6 +2067,9 @@ int MtkDevice::find_peer_wcid(const uint8_t mac[6]) {
   return -1;
 }
 
+/* Max MPDU 3895B, RX LDPC, SGI80, RX STBC 1, Max AMPDU Exp 7 (1 MiB) */
+constexpr uint32_t kPeerVhtCap = 0x03800130u;
+
 bool MtkDevice::mcu_register_peer(uint8_t wcid, const uint8_t mac[6]) {
   if (wcid == 0 || wcid >= kApWcid) return false;
 
@@ -2140,7 +2199,7 @@ bool MtkDevice::mcu_register_peer(uint8_t wcid, const uint8_t mac[6]) {
 
   req.vht_tag = STA_REC_VHT;
   req.vht_len = 16;
-  req.vht_cap = 0x03800130u; /* Max MPDU 3895B, RX LDPC, SGI80, RX STBC 1, Max AMPDU Exp 7 (1 MiB) */
+  req.vht_cap = kPeerVhtCap;
   req.vht_rx_mcs_map = 0xfffau; /* 2SS MCS 0-9 */
   req.vht_tx_mcs_map = 0xfffau; /* 2SS MCS 0-9 */
 
@@ -2213,7 +2272,7 @@ bool MtkDevice::mcu_register_peer(uint8_t wcid, const uint8_t mac[6]) {
     put16(phy + 2, kPhyBytes);
     put16(phy + 4, 0x0540);
     phy[6] = (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6); /* OFDM | HT | VHT | HE */
-    phy[7] = 0x1du; /* HT AMPDU: 16 KiB, 16 us fallback */
+    phy[7] = uses_64k_ht_ampdu() ? 0x1fu : 0x1du; /* HT AMPDU: 64 or 16 KiB, 16 us fallback */
 
     uint8_t *he = phy + kPhyBytes;
     put16(he, 0x0e); /* STA_REC_HE */
@@ -2276,9 +2335,65 @@ int MtkDevice::get_or_add_peer_wcid(const uint8_t mac[6]) {
   std::memcpy(_peers[chosen].mac.data(), mac, 6);
   _peers[chosen].tx_ba_active.fill(false);
   _peers[chosen].rx_ba_active.fill(false);
+  _peers[chosen].long_amsdu = false;
+  _peers[chosen].long_amsdu_ask_ms = 0;
+  _peers[chosen].long_guard = {};
   _peers[chosen].last_used_ms = now_ms();
   log("registered AWDL peer wcid=" + std::to_string(chosen) + " mac=" + mac_str(mac));
   return chosen;
+}
+
+/* The peer is registered with the 3895-byte MPDUs every VHT station takes: its own limit may
+ * not be known then. */
+bool MtkDevice::mcu_set_peer_max_mpdu(uint8_t wcid, uint16_t max_mpdu) {
+#pragma pack(push, 1)
+  struct {
+    uint8_t bss_idx;
+    uint8_t wlan_idx_lo;
+    uint16_t tlv_num;
+    uint8_t is_tlv_append;
+    uint8_t muar_idx;
+    uint8_t wlan_idx_hi;
+    uint8_t rsv0;
+    /* sta_rec_vht (16 B, Connac2) */
+    uint16_t tag;
+    uint16_t len;
+    uint32_t vht_cap;
+    uint16_t rx_mcs_map;
+    uint16_t tx_mcs_map;
+    uint8_t rsv1[4];
+  } req{};
+#pragma pack(pop)
+  static_assert(sizeof(req) == 24);
+  req.wlan_idx_lo = wcid;
+  req.tlv_num = 1;
+  req.is_tlv_append = 1;
+  req.tag = STA_REC_VHT;
+  req.len = 16;
+  req.vht_cap = kPeerVhtCap | (max_mpdu >= 11454u ? 2u : max_mpdu >= 7991u ? 1u : 0u);
+  req.rx_mcs_map = 0xfffau; /* 2SS MCS 0-9 */
+  req.tx_mcs_map = 0xfffau;
+  uint32_t status = 0;
+  return mcu_send_uni(MCU_UNI_CMD_STA_REC_UPDATE, &req, sizeof(req), true, sta_cmd_timeout_ms,
+                      &status) &&
+         status == 0;
+}
+
+/* The peer's rate table still has OFDM and HT rates, which carry MPDUs of at most 4095 bytes.
+ * In our transfers to an iPhone the firmware never used them: all 45704 TX statuses sampled
+ * were HE, at averages down to MCS 3 (2026-12-16). LongAmsduGuard covers weaker links. */
+bool MtkDevice::use_long_tx_amsdu(const uint8_t mac[6], uint16_t max_mpdu) {
+  if (!_long_tx_amsdu || max_mpdu < kLongAmsduMpdu) return false;
+  const int wcid = find_peer_wcid(mac);
+  if (wcid <= 0) return false;
+  PeerEntry &p = _peers[wcid];
+  if (!p.long_amsdu && now_ms() >= p.long_amsdu_ask_ms) {
+    p.long_amsdu_ask_ms = now_ms() + 30000;
+    p.long_amsdu = mcu_set_peer_max_mpdu(static_cast<uint8_t>(wcid), max_mpdu);
+    log(std::string(p.long_amsdu ? "A-MSDUs of up to 7987 bytes" : "WARNING: only short A-MSDUs") +
+        " for wcid=" + std::to_string(wcid) + ", which takes MPDUs of " + std::to_string(max_mpdu));
+  }
+  return p.long_amsdu && p.long_guard.allows(now_ms());
 }
 
 bool MtkDevice::mcu_set_rx_ba(uint8_t wcid, const uint8_t mac[6], uint8_t tid, uint16_t ssn,
@@ -2974,7 +3089,8 @@ void MtkDevice::kick_tx() {
 }
 
 bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &params, bool kick) {
-  if (!_dma_running || !frame || len < 16 || len > DmaPool32::kPageBytes) return false;
+  if (!_dma_running || !frame || len < 16) return false;
+  if (len > (_long_tx_amsdu ? kLongAmsduBytes : DmaPool32::kPageBytes)) return false;
 
   /* Configure hardware RX Block Ack before transmitting ADDBA Response / DELBA. */
   snoop_tx_ba(frame, len);
@@ -3022,6 +3138,8 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
   /* Pace TX BA frames to kTxBaTokenSlots in-flight tokens with dedicated DMA payload pages
    * so high-rate SHM bursts never overwrite in-flight A-MPDU payloads. */
   const bool paced = use_tx_ba && uses_infra_tx_ba();
+  const bool two_segments = paced && _long_tx_amsdu && len > kTxFirstSegBytes;
+  if (len > DmaPool32::kPageBytes && !two_segments) return false;
   size_t ba_slot = 0;
   uint16_t token = 0;
   if (paced) {
@@ -3039,6 +3157,8 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
     if (!found) return false;
     _tx_ba_tokens[ba_slot].in_flight = true;
     _tx_ba_tokens[ba_slot].ts_ms = now_ms();
+    _tx_ba_tokens[ba_slot].long_amsdu_wcid =
+        len > kPairAmsduBytes ? static_cast<uint8_t>(wlan_idx) : uint8_t{0};
     _tx_ba_in_flight++;
     token = static_cast<uint16_t>(kTxBaTokenBase + ba_slot);
   } else {
@@ -3048,7 +3168,9 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
   }
 
   const DmaBuf &payload_buf = paced ? _tx_ba_bufs[ba_slot] : _tx_data.bufs[idx];
-  std::memcpy(payload_buf.va, frame, len);
+  const size_t seg0 = two_segments ? kTxFirstSegBytes : len;
+  std::memcpy(payload_buf.va, frame, seg0);
+  if (two_segments) std::memcpy(_tx_ba_bufs2[ba_slot].va, frame + seg0, len - seg0);
 
   auto *txwi = reinterpret_cast<uint32_t *>(_tx_data.txwi[idx].va);
   std::memset(txwi, 0, MT_TXD_SIZE + sizeof(MtkHwTxp));
@@ -3095,7 +3217,14 @@ bool MtkDevice::transmit(const uint8_t *frame, size_t len, const TxParams &param
   auto *txp = reinterpret_cast<MtkHwTxp *>(_tx_data.txwi[idx].va + MT_TXD_SIZE);
   txp->msdu_id[0] = static_cast<uint16_t>(token | MT_MSDU_ID_VALID);
   txp->ptr[0].buf0 = payload_buf.pa;
-  txp->ptr[0].len0 = static_cast<uint16_t>((len & MT_TXD_LEN_MASK) | MT_TXD_LEN_LAST);
+  if (two_segments) {
+    /* As mt76_connac_write_hw_txp lays out two buffers. */
+    txp->ptr[0].len0 = static_cast<uint16_t>(seg0 & MT_TXD_LEN_MASK);
+    txp->ptr[0].buf1 = _tx_ba_bufs2[ba_slot].pa;
+    txp->ptr[0].len1 = static_cast<uint16_t>(((len - seg0) & MT_TXD_LEN_MASK) | MT_TXD_LEN_LAST);
+  } else {
+    txp->ptr[0].len0 = static_cast<uint16_t>((len & MT_TXD_LEN_MASK) | MT_TXD_LEN_LAST);
+  }
 
   MtkDesc *d = _tx_data.descs();
   d[idx].buf0 = _tx_data.txwi[idx].pa;
@@ -3284,6 +3413,8 @@ void MtkDevice::handle_tx_free(const uint8_t *data, size_t len) { /* mt7921_mac_
       if (_tx_ba_tokens[slot].in_flight) {
         _tx_ba_tokens[slot].in_flight = false;
         if (_tx_ba_in_flight > 0) --_tx_ba_in_flight;
+        if (const uint8_t wcid = _tx_ba_tokens[slot].long_amsdu_wcid)
+          _peers[wcid].long_guard.note(stat == 0, now_ms());
       }
     }
     if (_on_tx_status) _on_tx_status(msdu, stat == 0, tries);

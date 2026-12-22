@@ -4185,6 +4185,7 @@ dependencies = [
  "hex",
  "libc",
  "log",
+ "nekodrop-appleid-tpm",
  "nekodrop-transfer",
  "plist",
  "rand 0.8.8",
@@ -4199,6 +4200,19 @@ dependencies = [
  "tokio-rustls",
  "uuid",
  "windows 0.58.0",
+]
+
+[[package]]
+name = "nekodrop-appleid-tpm"
+version = "0.1.0"
+dependencies = [
+ "purecrypto-tpm",
+ "rcgen",
+ "ring",
+ "rustls-cng",
+ "spki 0.7.3",
+ "windows-sys 0.59.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -4248,6 +4262,7 @@ dependencies = [
  "p256",
  "pkcs1 0.7.5",
  "pkcs8 0.10.2",
+ "plist",
  "rand 0.8.8",
  "rcgen",
  "regex",
@@ -4272,6 +4287,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "image",
+ "nekodrop-appleid-tpm",
  "nekodrop-contracts",
  "nekodrop-core",
  "nekodrop-media",
@@ -4288,6 +4304,7 @@ dependencies = [
  "webview2-com",
  "windows 0.62.2",
  "windows-sys 0.59.0",
+ "zeroize",
  "zip",
 ]
 
@@ -4336,6 +4353,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "gpui",
+ "nekodrop-appleid-tpm",
  "nekodrop-contracts",
  "nekodrop-core",
  "nekodrop-localsend",
@@ -4354,6 +4372,7 @@ dependencies = [
  "uuid",
  "windows 0.61.3",
  "windows-sys 0.59.0",
+ "zeroize",
  "zip",
 ]
 
@@ -4403,7 +4422,7 @@ dependencies = [
 
 [[package]]
 name = "nekodrop-mcp"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
@@ -5821,6 +5840,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "purecrypto"
+version = "0.6.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f39562bd8eaad7acdf4469e572786a4dfa00abed352aa890a63f7b2940e2174b"
+
+[[package]]
+name = "purecrypto-tpm"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf4430e3a25016b906697d1fbbf2ecb2451e7bcad6af2c3ee7f5ad6159a40cf4"
+dependencies = [
+ "purecrypto",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6493,6 +6527,17 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rustls-cng"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00703454ce7566aaa3c4c43146a2fc41f5b6d41e55d2ac796cebfe143305f093"
+dependencies = [
+ "bitflags 2.13.2",
+ "rustls",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

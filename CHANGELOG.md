@@ -13,6 +13,32 @@
 
 ---
 
+## v3.6.1 (Preview / 预览版)
+
+### 中文
+- **升级前请留意：转发后的本地副本**：「转发后保留本地副本」关闭时，一批文件全部转发成功后，电脑上的副本会被删除。这是该选项原本的作用，3.x 换成新客户端后一直没有生效，这次恢复了。想保留副本，请先打开这个选项。只有部分送达、没有确认、失败或取消时，文件都会保留；转换过格式的照片也会保留。感谢 @charleszhang309（#651）。
+- **LocalSend**：接收超过 10,000 个文件的文件夹时不再悄悄丢掉后面的文件（#657）。
+- **BE200 / BE201 并发模式**：修复 Wi-Fi 比 AirDrop 组件先就绪时，网卡被反复重启、随之断网的问题。BE201（8086:7740）的修复来自 @sedirk（#656），BE200 用同样的办法处理（#617）。这两种网卡在并发模式下不再中途更换 AWDL 地址。
+- **AirDrop 稳定性**：修复 iPhone 空闲时电脑反复更换 AWDL 地址、随后从分享列表消失的问题，适用于所有网卡。现在只统计对端至少有 3 个时隙在我们的信道上时发出的数据包，并且持续至少 14 秒没有回应才更换地址；真正需要换地址时会比以前晚一些。感谢 @semicolonmystery（#639，#537）。
+- **MT7921 提速（实验性）**：发送到 iPhone 13 从 16–18 MB/s 提高到 30–41 MB/s，只对 14C3:7961 生效。感谢 @semicolonmystery（#643）。
+- **Apple ID Plus 可选 TPM 保护（实验性）**：可以把 Apple ID 的 AirDrop 私钥和登录凭据绑定到本机 TPM 和当前 Windows 用户，默认关闭。重置 TPM 或换电脑后需要重新登录；TPM 不可用时仍可以正常退出登录。感谢 @luna-kaze（#645）。
+- **互传联盟 v1**：支持 CatShare 的文字和链接直接收发，仍兼容小米、OPPO 等手机的文件方式。感谢 @HumanMus1c（#642）。
+- **接收照片**：iPhone 实况照片的图片和视频在分类时保持在一起、同名一致（#650）；HEIC / HEIF 统一识别并转换，历史记录保留原图路径，复制时只包含转换后的 JPEG（#648）。感谢 @charleszhang309。
+- **转发文字和链接**：只含一个网址的 .txt 附件按原文件转发，不再变成链接；.webloc 文件读取正确的网址（#649）。感谢 @charleszhang309。
+
+### English
+- **Before you upgrade: local copies after relaying.** With "Also keep a local copy on this PC when relaying" off, the copies on the PC are now deleted once a whole batch has been relayed. That is what the option always said, but the 3.x client ignored it. Turn the option on to keep them. Partial, unconfirmed, failed or cancelled relays keep the files, and so do converted photos. Thanks @charleszhang309 (#651).
+- **LocalSend:** folders with more than 10,000 files are received in full instead of silently losing the rest (#657).
+- **BE200 / BE201 in Concurrent mode:** fixed the card restarting again and again, and Wi-Fi dropping with it, when Wi-Fi was ready before the AirDrop component. The BE201 (8086:7740) fix is by @sedirk (#656); BE200 now does the same (#617). Neither card changes its AWDL address during a Concurrent session any more.
+- **AirDrop stability:** the PC no longer changes its AWDL address over and over next to an idle iPhone and then disappears from the share sheet. This applies to every card. Only packets sent while the peer is on our channel in at least 3 slots count, and at least 14 s without a reply are needed, so a change that is really needed comes later than before. Thanks @semicolonmystery (#639, #537).
+- **Faster MT7921 (experimental):** sending to an iPhone 13 went from 16-18 MB/s to 30-41 MB/s. Only for 14C3:7961. Thanks @semicolonmystery (#643).
+- **Optional TPM protection for Apple ID Plus (experimental):** binds the Apple ID's AirDrop key and sign-in credentials to this PC's TPM and Windows user. Off by default. Sign in again after a TPM reset or a move to another PC; signing out works even without a usable TPM. Thanks @luna-kaze (#645).
+- **MTA v1:** send and receive text and links directly with CatShare, still compatible with the file-based transfer of Xiaomi, OPPO and other phones. Thanks @HumanMus1c (#642).
+- **Received photos:** the picture and video of a Live Photo stay together with matching names when files are sorted (#650). HEIC / HEIF are recognised and converted the same way everywhere, history keeps the original's path, and copying includes only the JPEG (#648). Thanks @charleszhang309.
+- **Relaying text and links:** a .txt attachment that holds only a URL is relayed as the file it is, and .webloc files yield the right URL (#649). Thanks @charleszhang309.
+
+---
+
 ## v3.6.0 (Stable / 稳定版)
 
 ### 中文

@@ -37,7 +37,7 @@ impl AppleIdentity {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        base.join("nekodrop").join("appleid")
+        crate::identity::apple_profile(&base.join("nekodrop"))
     }
 
     pub fn dir(out_dir: &Path) -> PathBuf {
@@ -45,10 +45,7 @@ impl AppleIdentity {
     }
 
     pub fn present(out_dir: &Path) -> bool {
-        let dir = Self::dir(out_dir);
-        dir.join("certificate.der").is_file()
-            && dir.join("key.pk8.der").is_file()
-            && dir.join("validation_record.cms").is_file()
+        crate::airdrop_engine::has_apple_identity(&Self::dir(out_dir))
     }
 
     pub fn in_use(out_dir: &Path, apple_id_on: bool) -> bool {
@@ -56,7 +53,12 @@ impl AppleIdentity {
     }
 
     /// Who can send to this PC right now: `"off"`, `"contacts"`, or `"everyone"`.
-    pub fn receiving(out_dir: &Path, apple_id_on: bool, allow: bool, receive: &str) -> &'static str {
+    pub fn receiving(
+        out_dir: &Path,
+        apple_id_on: bool,
+        allow: bool,
+        receive: &str,
+    ) -> &'static str {
         if !allow {
             "off"
         } else if receive == "contacts" && apple_id_on && Self::present(out_dir) {
@@ -122,8 +124,10 @@ impl AppleIdentity {
     }
 
     fn read_marker(out_dir: &Path, name: &str) -> String {
-        fs::read_to_string(Self::dir(out_dir).join(name)).unwrap_or_default()
-            .trim_start_matches('\u{feff}').to_owned()
+        fs::read_to_string(Self::dir(out_dir).join(name))
+            .unwrap_or_default()
+            .trim_start_matches('\u{feff}')
+            .to_owned()
     }
 
     pub fn default_identity_dir_from_data(data_dir: &Path) -> PathBuf {
@@ -209,7 +213,9 @@ fn rsa_from_pkcs1_der(
 ) -> Result<DecryptedRsaKey, PemKeyError> {
     let key = Pkcs1RsaPrivateKey::try_from(pkcs1_der).map_err(|_| err_kind)?;
     let pub_key = key.public_key();
-    let public_pkcs1_der = pub_key.to_der().map_err(|_| PemKeyError::UnsupportedFormat)?;
+    let public_pkcs1_der = pub_key
+        .to_der()
+        .map_err(|_| PemKeyError::UnsupportedFormat)?;
     let alg = AlgorithmIdentifierRef {
         oid: RSA_OID,
         parameters: Some(pkcs1::der::asn1::Null.into()),
@@ -424,8 +430,8 @@ impl MacImport {
             Regex::new(r"(?s)<key>Validated(?:Email|Phone)Hashes</key>\s*<array>(.*?)</array>")
                 .unwrap()
         });
-        let hex_re = HEX_RE
-            .get_or_init(|| Regex::new(r"<string>\s*([0-9A-Fa-f]{64})\s*</string>").unwrap());
+        let hex_re =
+            HEX_RE.get_or_init(|| Regex::new(r"<string>\s*([0-9A-Fa-f]{64})\s*</string>").unwrap());
         let data_re =
             DATA_RE.get_or_init(|| Regex::new(r"<data>([A-Za-z0-9+/=\s]+)</data>").unwrap());
 
@@ -588,10 +594,11 @@ impl AppleIdSession {
         static USER_PATH_RE: OnceLock<Regex> = OnceLock::new();
         static SECRET_HDR_RE: OnceLock<Regex> = OnceLock::new();
 
-        let email_re = EMAIL_RE
-            .get_or_init(|| Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").unwrap());
-        let user_path_re = USER_PATH_RE
-            .get_or_init(|| Regex::new(r#"(?i)([A-Z]:\\Users\\)[^\\\s"]+"#).unwrap());
+        let email_re = EMAIL_RE.get_or_init(|| {
+            Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").unwrap()
+        });
+        let user_path_re =
+            USER_PATH_RE.get_or_init(|| Regex::new(r#"(?i)([A-Z]:\\Users\\)[^\\\s"]+"#).unwrap());
         let secret_re = SECRET_HDR_RE.get_or_init(|| {
             Regex::new(r"(?i)((?:X-Apple-GS-Token|X-Apple-I-MD(?:-M|-RINFO)?|X-Apple-Identity-Token|Authorization|security-code|password)\s*[:=]\s*)\S+")
                 .unwrap()
@@ -650,10 +657,7 @@ impl AppleIdSession {
         if adi_files.is_empty() {
             return None;
         }
-        let stamp = UNIX_EPOCH
-            .elapsed()
-            .unwrap_or_default()
-            .as_secs();
+        let stamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
         let backup = folder.join(format!("nekodrop-backup-{stamp}"));
         fs::create_dir_all(&backup).ok()?;
         for f in adi_files {
@@ -941,15 +945,20 @@ Fyw/sPOVfFs/wm44dUx288U=
     #[test]
     fn record_hash_detection_and_adi_backup_and_redaction() {
         let hex = "a".repeat(64);
-        let xml_ok = format!("<plist><key>ValidatedEmailHashes</key><array><string>{hex}</string></array></plist>");
+        let xml_ok = format!(
+            "<plist><key>ValidatedEmailHashes</key><array><string>{hex}</string></array></plist>"
+        );
         assert!(MacImport::has_record_hashes(xml_ok.as_bytes()));
         assert!(!MacImport::has_record_hashes(b"<plist></plist>"));
 
         let b64_32 = B64.encode([9u8; 32]);
-        let xml_data = format!("<plist><key>ValidatedPhoneHashes</key><array><data>{b64_32}</data></array></plist>");
+        let xml_data = format!(
+            "<plist><key>ValidatedPhoneHashes</key><array><data>{b64_32}</data></array></plist>"
+        );
         assert!(MacImport::has_record_hashes(xml_data.as_bytes()));
 
-        let log = r"2026-01-01 alice@example.com C:\Users\alice\Desktop X-Apple-GS-Token: supersecret123";
+        let log =
+            r"2026-01-01 alice@example.com C:\Users\alice\Desktop X-Apple-GS-Token: supersecret123";
         let red = AppleIdSession::redact_log(log);
         assert!(!red.contains("alice@example.com"));
         assert!(!red.contains("supersecret123"));

@@ -172,7 +172,14 @@ public:
   bool uses_infra_tx_ba() const { return chip_uses_infra_tx_ba(_chip_id); }
   bool uses_split_rx_amsdu() const { return chip_uses_split_rx_amsdu(_chip_id); }
   bool uses_rx_stall_recovery() const { return chip_uses_rx_stall_recovery(_chip_id); }
+  bool uses_he_basic_bss() const { return chip_uses_he_basic_bss(_chip_id); }
+  bool uses_64k_ht_ampdu() const { return chip_uses_64k_ht_ampdu(_chip_id); }
+  /* Frames of TX Block Ack sessions handed to the card and not reported sent yet. */
+  size_t tx_ba_in_flight() const { return _tx_ba_in_flight; }
   bool uses_scan_scoped_sniffer() const { return chip_uses_scan_scoped_sniffer(_chip_id); }
+  /* Whether transmit() takes frames of up to kLongAmsduBytes for this peer, which must have a
+   * TX Block Ack session. The first call for it tells the firmware `max_mpdu`. */
+  bool use_long_tx_amsdu(const uint8_t mac[6], uint16_t max_mpdu);
 
 private:
   uint32_t translate_addr(uint32_t addr);
@@ -198,7 +205,7 @@ private:
                 const void *payload, size_t len, bool wait_rsp,
                 std::vector<uint8_t> *rsp = nullptr, unsigned timeout_ms = 3000);
   bool mcu_send_uni(uint16_t cid, const void *payload, size_t len,
-                    bool wait_rsp, unsigned timeout_ms = 3000);
+                    bool wait_rsp, unsigned timeout_ms = 3000, uint32_t *status = nullptr);
   bool mcu_wait_response(uint8_t seq, std::vector<uint8_t> &out, unsigned timeout_ms);
   bool mcu_send_scatter(const uint8_t *data, size_t len, std::string &error);
 
@@ -217,6 +224,7 @@ private:
   bool mcu_set_chan_cmd(uint8_t ext_cid, uint8_t ch, unsigned width_mhz,
                         uint8_t switch_reason = CH_SWITCH_NORMAL);
   bool add_omac(uint8_t omac, const uint8_t addr[6], const uint8_t bssid[6], bool enable);
+  bool send_bss_he_basic(uint32_t &status);
   bool send_bss_rlm(uint8_t ch, unsigned width_mhz);
   void set_timing();
   void apply_rx_filter_mcu();
@@ -230,6 +238,7 @@ private:
 
   int find_peer_wcid(const uint8_t mac[6]);
   int get_or_add_peer_wcid(const uint8_t mac[6]);
+  bool mcu_set_peer_max_mpdu(uint8_t wcid, uint16_t max_mpdu);
   bool mcu_register_peer(uint8_t wcid, const uint8_t mac[6]);
   bool mcu_set_rx_ba(uint8_t wcid, const uint8_t mac[6], uint8_t tid, uint16_t ssn,
                      uint16_t winsize, bool amsdu, bool enable);
@@ -245,10 +254,14 @@ private:
     std::array<uint8_t, 6> mac{};
     std::array<bool, 8> tx_ba_active{};
     std::array<bool, 8> rx_ba_active{};
+    bool long_amsdu = false;
+    uint64_t long_amsdu_ask_ms = 0; /* when the firmware may be asked (again) */
+    LongAmsduGuard long_guard;
     uint64_t last_used_ms = 0;
   };
   struct TxTokenSlot {
     bool in_flight = false;
+    uint8_t long_amsdu_wcid = 0; /* the peer, for a long A-MSDU */
     uint64_t ts_ms = 0;
   };
   struct SplitAmsdu {
@@ -265,6 +278,7 @@ private:
   static constexpr uint16_t kTxNonBaTokenBase =
       kTxBaTokenBase + static_cast<uint16_t>(kTxBaTokenSlots);
   static constexpr uint64_t kTxTokenTimeoutMs = 300u;
+  static constexpr size_t kTxFirstSegBytes = 4092u; /* a TXP segment holds at most 4095 */
   struct PendingAddba {
     bool valid = false;
     std::array<uint8_t, 6> peer_mac{};
@@ -325,6 +339,8 @@ private:
   std::deque<DeferredRx> _deferred_rx;
 
   std::array<DmaBuf, kTxBaTokenSlots> _tx_ba_bufs{};
+  std::array<DmaBuf, kTxBaTokenSlots> _tx_ba_bufs2{}; /* second page, for long A-MSDUs */
+  bool _long_tx_amsdu = false;
   std::array<TxTokenSlot, kTxBaTokenSlots> _tx_ba_tokens{};
   size_t _tx_ba_in_flight = 0;
   size_t _tx_ba_next_slot = 0;

@@ -98,9 +98,17 @@ fn outgoing_records(
     }]
 }
 
+#[path = "relay_cleanup.rs"]
+mod relay_cleanup;
+
+struct RelayOrigin {
+    from: String,
+    cleanup: Option<relay_cleanup::Batch>,
+}
+
 struct Outgoing {
     device: String,
-    relay_from: Option<String>,
+    relay_from: Option<RelayOrigin>,
     items: Vec<String>,
     progress: f64,
     armed: Option<Instant>,
@@ -158,6 +166,32 @@ fn worker(protocol: &str) -> &str {
     }
 }
 
+// Only bind AirDrop pairs to already accepted files. Never make a path from the live hint.
+fn live_pairs(folder: &Path, paths: &[String], hint: &Value) -> std::collections::HashMap<usize, usize> {
+    use nekodrop_transfer::media::MediaTypes;
+    let mut pairs = std::collections::HashMap::new();
+    let Some(rows) = hint.as_array().filter(|rows| !rows.is_empty()) else { return pairs };
+    let mut names = std::collections::HashMap::new();
+    for (index, path) in paths.iter().map(Path::new).enumerate() {
+        if path.parent() == Some(folder) && path.is_file() && !path.is_symlink() {
+            if let Some(name) = path.file_name().and_then(|v| v.to_str()) {
+                names.insert(name, index);
+            }
+        }
+    }
+    let mut used = HashSet::new();
+    for row in rows {
+        let Some([Value::String(still), Value::String(movie)]) = row.as_array().map(Vec::as_slice) else { continue };
+        let (Some(&a), Some(&b)) = (names.get(still.as_str()), names.get(movie.as_str())) else { continue };
+        if MediaTypes::is_image(still) && movie.to_ascii_lowercase().ends_with(".mov")
+            && !pairs.contains_key(&a) && used.insert(b)
+        {
+            pairs.insert(a, b);
+        }
+    }
+    pairs
+}
+
 fn describe(msg: &Value) -> String {
     use nekodrop_core::media_and_folders::MediaTypes;
     let mut counts = [0, 0, msg["links"].as_u64().unwrap_or_default(), 0];
@@ -177,6 +211,22 @@ fn describe(msg: &Value) -> String {
         .map(|(key,n)| L::f(key, &[&n])).collect::<Vec<_>>();
     if parts.is_empty() { L::t("what.some") } else { parts.join(&L::t("what.join")) }
 }
+// Sorting moves the original and its optional JPEG in place. Only the primary
+// file belongs in paths, which both history and toast copy actions consume.
+fn remember_received_group(
+    file: &mut String,
+    index: usize,
+    group: &[PathBuf],
+    originals: &mut std::collections::BTreeMap<usize, String>,
+) {
+    if let Some(primary) = group.last() {
+        *file = primary.to_string_lossy().into_owned();
+    }
+    if let [original, _] = group {
+        originals.insert(index, original.to_string_lossy().into_owned());
+    }
+}
+
 fn record(core: &CoreRuntime, item: TransferRecord) -> Result<(), String> {
     let mut items = core.history();
     items.insert(0, item);
@@ -876,25 +926,39 @@ impl Transfers {
                         Some(path) == settings.effective_save_folder().canonicalize().ok()
                     });
                     let trusted = trusted_dir && !protocol.starts_with("plugin:");
+                    let pairs = if trusted && protocol == "airdrop" {
+                        live_pairs(&folder, &paths, &msg["live"])
+                    } else {
+                        Default::default()
+                    };
                     let link = notifications::link(msg, &paths, trusted);
                     let url = link.as_str();
+                    let mut originals = Default::default();
                     if trusted {
                         let language = if settings.sort_folder_language == "auto" {
                             L::code()
                         } else {
                             &settings.sort_folder_language
                         };
-                        for file in &mut paths {
+                        // A movie can precede its still. Move it once, with the still and optional JPEG.
+                        let movies: HashSet<_> = pairs.values().copied().collect();
+                        for index in 0..paths.len() {
+                            if movies.contains(&index) { continue; }
+                            let file = &paths[index];
                             let source = PathBuf::from(&file);
                             if !source.is_file() || source.is_symlink() {
                                 continue;
                             }
                             let converted = if settings.auto_convert_heic
-                                && source
-                                    .extension()
-                                    .is_some_and(|s| s.eq_ignore_ascii_case("heic"))
+                                && nekodrop_transfer::media::MediaTypes::is_heic(&source)
                             {
-                                nekodrop_media::heic::try_convert_heic_to_jpg(&source).ok()
+                                match nekodrop_media::heic::try_convert_heic_to_jpg(&source) {
+                                    Ok(path) => Some(path),
+                                    Err(_) => {
+                                        eprintln!("HEIC/HEIF conversion failed, keeping the original");
+                                        None
+                                    }
+                                }
                             } else {
                                 None
                             };
@@ -912,13 +976,20 @@ impl Transfers {
                                 && relay.is_none()
                                 && url.is_empty()
                             {
+                                let paired = pairs.get(&index).copied();
+                                if let Some(movie) = paired {
+                                    group.push(PathBuf::from(&paths[movie]));
+                                }
                                 nekodrop_core::receive_sort::organize(
-                                    &folder, &source, &mut group, false, None, language,
+                                    &folder, &source, &mut group, paired.is_some(), None, language,
                                 );
+                                if let Some(movie) = paired {
+                                    if let Some(path) = group.pop() {
+                                        paths[movie] = path.to_string_lossy().into_owned();
+                                    }
+                                }
                             }
-                            if let Some(path) = group.last() {
-                                *file = path.to_string_lossy().into_owned();
-                            }
+                            remember_received_group(&mut paths[index], index, &group, &mut originals);
                         }
                     }
                     if settings.auto_copy_received_text {
@@ -943,8 +1014,10 @@ impl Transfers {
                         .to_string();
                     let item = TransferRecord {
                         peer: sender,
+                        live_photo: !pairs.is_empty(),
                         name,
                         paths,
+                        original_paths: originals,
                         url: url.into(),
                         bytes: req.total.max(req.meter.done),
                         ..Default::default()
@@ -958,13 +1031,18 @@ impl Transfers {
                     self.pulse += 1;
                     let mut relayed = false;
                     if let Some(target) = relay {
-                        let items = if !url.is_empty() {
-                            vec![url.to_owned()]
-                        } else {
-                            forward
-                        };
+                        let items = nekodrop_core::relay::Relay::items_to_send(url, forward);
                         if !items.is_empty() {
-                            match self.send_with_origin(core, items, vec![target], Some(&item.peer)) {
+                            let cleanup = if trusted && !settings.mta_relay_keep_local && url.is_empty()
+                                && item.original_paths.is_empty()
+                                && items == item.paths && items.len() == msg["names"].as_array().map_or(0, Vec::len)
+                            {
+                                relay_cleanup::Batch::capture(&folder, &items)
+                            } else {
+                                None
+                            };
+                            let origin = RelayOrigin { from: item.peer.clone(), cleanup };
+                            match self.send_with_origin(core, items, vec![target], Some(origin)) {
                                 Ok(()) => relayed = true,
                                 Err(e) => { relay_missing = true; eprintln!("relay: {e}"); }
                             }
@@ -1011,7 +1089,7 @@ impl Transfers {
                     "sent" | "declined" | "failed" | "cancelled"
                 ) {
                     p.busy = false;
-                    let send = self.outgoing.remove(id).expect("active transfer");
+                    let mut send = self.outgoing.remove(id).expect("active transfer");
                     let count = send.items.len();
                     let indices = if p.state == "sent" && msg["allFilesSent"] == false {
                         msg["sentItems"]
@@ -1072,6 +1150,11 @@ impl Transfers {
                             send.meter.done,
                         ));
                     }
+                    let cleaned = !self.stale.contains_key(&p.id)
+                        && send.relay_from.as_mut().and_then(|o| o.cleanup.take()).is_some_and(|files| {
+                        core.settings().is_ok_and(|s| !s.mta_relay_keep_local
+                            && files.finish(&s.effective_save_folder(), &p.state, protocol, msg))
+                    });
                     // Match 3.2.0: completion is feedback, not a permanent device state.
                     if matches!(p.state.as_str(), "sent" | "cancelled") {
                         let ms = if p.state == "sent" { 3500 } else { 2200 };
@@ -1084,10 +1167,10 @@ impl Transfers {
                         }).unwrap_or_default();
                         let detail = || self.outcomes.get(&p.id).cloned().unwrap_or_default();
                         match (send.relay_from, p.state.as_str()) {
-                            (Some(from), state) => {
+                            (Some(RelayOrigin { from, .. }), state) => {
                                 let folder = core.settings().ok().map(|s| s.effective_save_folder());
                                 let (title, body) = match state {
-                                    "sent" => (L::f("mta.relay.doneTitle", &[&from,&p.name]), L::f("mta.relay.doneKept", &[&summary])),
+                                    "sent" => (L::f("mta.relay.doneTitle", &[&from,&p.name]), L::f(if cleaned { "mta.relay.doneClean" } else { "mta.relay.doneKept" }, &[&summary])),
                                     "partial" => (L::t("send.partialTitle"), L::f("mta.relay.keptLocal", &[&detail()])),
                                     _ => (L::f("mta.relay.failedTitle", &[&from]), L::f("mta.relay.keptLocal", &[&detail()])),
                                 };
@@ -1120,7 +1203,7 @@ impl Transfers {
         core: &CoreRuntime,
         files: Vec<String>,
         devices: Vec<String>,
-        relay_from: Option<&str>,
+        mut relay_from: Option<RelayOrigin>,
     ) -> Result<(), String> {
         if files.is_empty() {
             return Err("empty payload".into());
@@ -1163,7 +1246,7 @@ impl Transfers {
                         id,
                         Outgoing {
                             device: key,
-                            relay_from: relay_from.map(str::to_owned),
+                            relay_from: relay_from.take(),
                             items: files.clone(),
                             progress: 0.,
                             armed: None,
@@ -1208,6 +1291,9 @@ impl Transfers {
                             .iter()
                             .find(|p| p.id == device)
                             .ok_or("unknown device")?;
+                        if let Some(origin) = &mut send.relay_from {
+                            origin.cleanup = None;
+                        }
                         core.protocol(
                             "transfer.cancel",
                             &json!({"protocol":worker(&p.protocol),"id":id}),
@@ -1320,6 +1406,30 @@ impl Transfers {
 #[cfg(test)]
 mod transfer_parity {
     use super::*;
+    #[test]
+    fn mixed_batch_keeps_one_copy_path_per_item_after_sorting() {
+        let mut item = TransferRecord::default();
+        let groups = [
+            vec!["Pictures/photo (1).HEIF", "Pictures/photo (1).jpg"],
+            vec!["Pictures/plain.jpg"],
+            vec!["Pictures/second.heic", "Pictures/second.jpg"],
+            vec!["Pictures/unconverted.heif"],
+        ];
+        for (index, names) in groups.into_iter().enumerate() {
+            let group = names.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+            let mut file = String::new();
+            remember_received_group(&mut file, index, &group, &mut item.original_paths);
+            item.paths.push(file);
+        }
+        assert_eq!(item.paths, [
+            "Pictures/photo (1).jpg", "Pictures/plain.jpg",
+            "Pictures/second.jpg", "Pictures/unconverted.heif",
+        ]);
+        assert_eq!(item.original_paths.len(), 2);
+        assert_eq!(item.original_paths[&0], "Pictures/photo (1).HEIF");
+        assert_eq!(item.original_paths[&2], "Pictures/second.heic");
+    }
+
     fn with_airdrop(test: impl FnOnce(&CoreRuntime, &mut Transfers)) {
         let tmp = tempfile::tempdir().unwrap();
         let core = CoreRuntime::new(
@@ -1465,6 +1575,65 @@ mod transfer_parity {
     }
 
     #[test]
+    fn stored_live_pair_moves_together_without_guessing_by_stem() {
+        with_airdrop(|core, tr| {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path();
+            core.update_settings(&json!({
+                "SaveFolder": folder, "SortReceivedFiles": true, "SortFolderLanguage": "en",
+                "AutoConvertHeic": false, "AutoCopyReceivedText": false
+            })).unwrap();
+            std::fs::create_dir(folder.join("Pictures")).unwrap();
+            std::fs::write(folder.join("Pictures/motion.MOV"), b"existing").unwrap();
+            let names = ["motion.MOV", "still.jpg", "still.mov"];
+            for name in names { std::fs::write(folder.join(name), name).unwrap(); }
+            air(core, tr, json!({"event":"asked","id":"rx","sender":"Phone","waits":false}));
+            air(core, tr, json!({"event":"stored","id":"rx","folder":folder,"names":names,
+                "live":[["missing.jpg","still.mov"],["still.jpg","motion.MOV"]]}));
+            let history = core.history();
+            let item = &history[0];
+            assert!(item.live_photo);
+            assert_eq!(item.paths.len(), 3);
+            for (path, expected) in item.paths.iter().zip(["Pictures/motion (1).MOV", "Pictures/still (1).jpg", "Video/still.mov"]) {
+                assert_eq!(Path::new(path), folder.join(expected));
+                assert!(Path::new(path).is_file());
+            }
+            assert_eq!(std::fs::read(folder.join("Pictures/motion.MOV")).unwrap(), b"existing");
+        });
+    }
+
+    #[test]
+    fn relay_completion_rechecks_settings_and_peer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = CoreRuntime::new(
+            nekodrop_core::persistence::AppPaths::new(tmp.path(), tmp.path()), vec![],
+        );
+        let path = tmp.path().join("relay.txt");
+        std::fs::write(&path, "keep me").unwrap();
+        for (keep, stale) in [(true, false), (false, true), (false, false)] {
+            let items = vec![path.display().to_string()];
+            let cleanup = relay_cleanup::Batch::capture(tmp.path(), &items);
+            core.update_settings(&json!({"SaveFolder":tmp.path(),"MtaRelayKeepLocal":keep})).unwrap();
+            let mut x = Transfers::default();
+            let mut peer = PeerDevice::new("test", "Phone", "airdrop");
+            peer.busy = true;
+            x.peers.push(peer);
+            if stale {
+                x.stale.insert("test".into(), Instant::now());
+            }
+            x.outgoing.insert("job".into(), Outgoing {
+                device: "test".into(),
+                relay_from: Some(RelayOrigin { from: "Tablet".into(), cleanup }),
+                items, progress: 0., armed: None, meter: Meter::default(),
+            });
+            x.event(&core, &json!({"protocol":"airdrop","data":{
+                "event":"send","id":"job","state":"done"
+            }})).unwrap();
+            assert_eq!(path.exists(), keep || stale);
+        }
+    }
+
+    #[test]
     fn rate_and_partial_completion() {
         let mut meter = Meter::default();
         let t = Instant::now();
@@ -1597,4 +1766,109 @@ fn mtav1_unsupported_peer_projects_status_blocks_send_and_joins_yield_workers() 
     busy_peer.busy = true;
     tr.peers.push(busy_peer);
     assert!(tr.mtav1_busy());
+}
+
+#[test]
+fn mtav1_stored_text_and_url_feed_link_and_auto_copy_policy() {
+    let mut tr = Transfers::default();
+    let dir = tempfile::tempdir().unwrap();
+    let recv_dir = dir.path().join("recv");
+    std::fs::create_dir_all(&recv_dir).unwrap();
+    let core = CoreRuntime::new(
+        nekodrop_core::persistence::AppPaths::new(dir.path(), dir.path()),
+        Vec::new(),
+    );
+    core.update_settings(&json!({
+        "SaveFolder": recv_dir.to_string_lossy(),
+        "AutoCopyReceivedText": false
+    }))
+    .unwrap();
+
+    // 1. Plain UTF-8 text file received via MTA v1.
+    let plain_text = "你好 MTA v1\n第二行";
+    let plain_path = recv_dir.join("note.txt");
+    std::fs::write(&plain_path, plain_text).unwrap();
+    let plain_paths = vec![plain_path.to_string_lossy().into_owned()];
+    assert!(notifications::link(&json!({}), &plain_paths, true).is_empty());
+    assert_eq!(
+        notifications::copy_text(&plain_paths, "", true).as_deref(),
+        Some(plain_text)
+    );
+    tr.event(
+        &core,
+        &json!({
+            "protocol": "mtav1",
+            "data": {
+                "event": "asked",
+                "id": "mv1r:text1",
+                "sender": "Mi 10S",
+                "model": "MTA v1",
+                "files": ["note.txt"],
+                "total": plain_text.len(),
+                "waits": false
+            }
+        }),
+    )
+    .unwrap();
+    tr.event(
+        &core,
+        &json!({
+            "protocol": "mtav1",
+            "data": {
+                "event": "stored",
+                "id": "mv1r:text1",
+                "names": ["note.txt"],
+                "folder": recv_dir.to_string_lossy()
+            }
+        }),
+    )
+    .unwrap();
+
+    // 2. Single URL file received via MTA v1.
+    let url = "https://example.com/mtav1";
+    let url_path = recv_dir.join("sharedText.txt");
+    std::fs::write(&url_path, url).unwrap();
+    let url_paths = vec![url_path.to_string_lossy().into_owned()];
+    assert_eq!(notifications::link(&json!({}), &url_paths, true), url);
+    assert_eq!(
+        notifications::copy_text(&url_paths, url, true).as_deref(),
+        Some(url)
+    );
+    tr.event(
+        &core,
+        &json!({
+            "protocol": "mtav1",
+            "data": {
+                "event": "asked",
+                "id": "mv1r:url1",
+                "sender": "Mi 10S",
+                "model": "MTA v1",
+                "links": 1,
+                "files": [],
+                "total": url.len(),
+                "waits": false
+            }
+        }),
+    )
+    .unwrap();
+    tr.event(
+        &core,
+        &json!({
+            "protocol": "mtav1",
+            "data": {
+                "event": "stored",
+                "id": "mv1r:url1",
+                "names": ["sharedText.txt"],
+                "folder": recv_dir.to_string_lossy()
+            }
+        }),
+    )
+    .unwrap();
+
+    let history = core.history();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].url, url);
+    assert_eq!(history[0].name, "sharedText.txt");
+    assert!(history[1].url.is_empty());
+    assert_eq!(history[1].name, "note.txt");
 }

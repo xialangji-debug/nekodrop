@@ -45,6 +45,7 @@
 #include <thread>
 #include <vector>
 
+#include "awdl_follow.h"
 #include "awdl_peer_table.h"
 #include "awdl_policy.h"
 #include "awdl_schedule.h"
@@ -253,6 +254,26 @@ struct AwClock {
     last_note_us = t_us;
   }
 
+  /* The same from the frame's countdown to the next extended AW, which gives the boundary
+   * itself; note() is late by up to one AW. */
+  void note_exact(uint64_t t_us, unsigned counter, unsigned period_tu, unsigned down_tu,
+                  unsigned presence) {
+    if (period_tu < 8 || period_tu > 64 || presence < 1 || presence > 8 ||
+        down_tu > period_tu * presence + 2) {
+      note(t_us, counter, period_tu);
+      return;
+    }
+    aw_us = period_tu * 1024.0;
+    const double candidate = static_cast<double>(t_us) + down_tu * 1024.0 -
+                             static_cast<double>(counter / presence + 1) * presence * aw_us;
+    if (!valid || candidate < base_us || candidate - base_us > 2000.0 ||
+        t_us - last_note_us > 5000000) {
+      base_us = candidate;
+    }
+    valid = true;
+    last_note_us = t_us;
+  }
+
   unsigned entry(uint64_t t_us) const {
     const double aws = (static_cast<double>(t_us) - (valid ? base_us : 0.0)) / aw_us;
     const int64_t aw = static_cast<int64_t>(aws >= 0 ? aws : aws - 1);
@@ -260,13 +281,16 @@ struct AwClock {
   }
 };
 
-bool frame_sync(const uint8_t *f, size_t len, unsigned &counter, unsigned &period_tu) {
+bool frame_sync(const uint8_t *f, size_t len, unsigned &counter, unsigned &period_tu,
+                unsigned &down_tu, unsigned &presence) {
   for (size_t i = 40; i + 3 <= len;) {
     const size_t n = static_cast<size_t>(f[i + 1]) | (static_cast<size_t>(f[i + 2]) << 8);
     if (i + 3 + n > len) return false;
     const uint8_t *v = f + i + 3;
     if (f[i] == 4 && n >= 31) {
+      down_tu = static_cast<unsigned>(v[1] | (v[2] << 8));
       period_tu = static_cast<unsigned>(v[5] | (v[6] << 8));
+      presence = v[27] ? v[27] : 4u;
       counter = static_cast<unsigned>(v[29] | (v[30] << 8));
       return true;
     }
@@ -293,6 +317,7 @@ int main(int argc, char **argv) {
   unsigned width = 80;
   unsigned run_for = 0;
   std::string sta_config_path;
+  std::string stated_country; /* empty when the service does not know it */
   mtk::MtkDevice::Options dev_opts;
   dev_opts.firmware_dir = exe_dir() + "\\firmware";
 
@@ -310,7 +335,7 @@ int main(int argc, char **argv) {
     } else if (a == "--firmware" || a == "--fw-dir") {
       dev_opts.firmware_dir = next_val();
     } else if (a == "--country") {
-      dev_opts.country = next_val();
+      dev_opts.country = stated_country = next_val();
     } else if (a == "--sta-config") {
       sta_config_path = next_val();
     } else if (a == "--run-for") {
@@ -562,6 +587,22 @@ int main(int argc, char **argv) {
   uint64_t last_awdl_data_us = 0;
   uint64_t here_us = 0, here_total_us = 0, here_last_us = 0;
   uint64_t moves = 0, move_us = 0, move_us_max = 0, tx_stale = 0;
+
+  /* Following the iPhone (awdl_follow.h): the second channel AWDL data uses during a transfer
+   * (0 = none), and our entries there. */
+  const bool follow_phone = mtk::chip_follows_phone(dev.chip_id());
+  constexpr uint64_t kLeaveLeadUs = 5000;
+  awdl_follow::Phones phones;
+  uint8_t alt_ch = 0;
+  awdl_follow::RefusedChannels alt_refused;
+  std::array<uint8_t, 16> alt_entry{};
+  std::array<uint8_t, 6> alt_mac{}; /* the phone followed there */
+  /* What the card may hold of a transfer that uses two channels, and how long it may finish
+   * before it moves: what is left would go out where the phone is not. */
+  constexpr unsigned kMaxInFlight = 96;
+  constexpr uint64_t kDrainUs = 8000;
+  uint64_t drain_since_us = 0;
+  std::vector<uint8_t> mapped;
   unsigned move_fail_logged = 0;
   bool move_failed = false;
   Clock::time_point move_retry_at{};
@@ -818,6 +859,34 @@ int main(int argc, char **argv) {
     return true;
   };
 
+  auto set_alt = [&](uint8_t ch) {
+    if (ch == alt_ch) return;
+    alt_ch = ch;
+    if (ch) log_fmt("awdl: AirDrop data on channels %u and %u, following the iPhone", awdl_channel,
+                    ch);
+    else log_fmt("awdl: AirDrop data on channel %u only", awdl_channel);
+  };
+
+  /* The followed phone's channels in our 16 entries. */
+  auto phone_channels = [&](const awdl_follow::Phone &p, Clock::time_point at, uint64_t t) {
+    return p.on_our_clock(at, [&](int64_t us) {
+      return aw_clock.entry(static_cast<uint64_t>(static_cast<int64_t>(t) + us));
+    });
+  };
+
+  /* Without a station. */
+  auto update_alt = [&](uint64_t t) {
+    const Clock::time_point at = Clock::now();
+    const awdl_follow::Phone *p = aw_clock.valid ? phones.followed(at) : nullptr;
+    if (!p || !p->transfer.active()) return set_alt(0);
+    /* The service put AWDL itself on 149 or not. */
+    const bool unii3 = awdl_channel >= 149 || awdl_follow::unii3_allowed(stated_country);
+    set_alt(awdl_follow::second_channel(*p, awdl_channel, alt_ch, alt_refused, t, unii3));
+    if (!alt_ch) return;
+    alt_mac = p->mac;
+    alt_entry = awdl_follow::entries_on(phone_channels(*p, at, t), alt_ch);
+  };
+
   auto update_plan = [&](uint64_t t, uint8_t s) {
     const bool moving = last_awdl_data_us && t - last_awdl_data_us < awdl_plan::kDataHoldUS;
     infra_meter.note(t, sta->rx_packets() + sta->tx_packets(), sta->rx_bytes() + sta->tx_bytes());
@@ -875,13 +944,20 @@ int main(int argc, char **argv) {
     move_us += us;
     if (us > move_us_max) move_us_max = us;
     if (!ok && move_fail_logged++ < 5) log_fmt("channel move to %u failed", want);
+    const bool second_failed = !ok && want == alt_ch && !station_on_air();
+    if (second_failed) {
+      alt_refused.add(want, now_us());
+      set_alt(0);
+    }
     if (ok) {
       move_failed = false;
       move_retry_at = {};
       scan.calibration_bypassed = false;
     } else {
       move_failed = true;
-      move_retry_at = Clock::now() + std::chrono::milliseconds(1000);
+      /* From the second channel straight back to AWDL's. */
+      move_retry_at =
+          Clock::now() + std::chrono::milliseconds(second_failed ? 0 : 1000);
     }
     const bool to_router = ok && station_on_air() && want == sta_dev->channel();
     if (to_router) {
@@ -892,14 +968,21 @@ int main(int argc, char **argv) {
   };
 
   auto schedule = [&]() -> bool {
+    if (follow_phone) phones.tick(Clock::now(), now_us());
     if (scan.active) {
       timeshare = false;
+      set_alt(0);
       return scan_step();
     }
     uint8_t want = awdl_channel;
     unsigned want_w = width;
     timeshare = false;
-    if (station_on_air()) {
+    if (follow_phone && !station_on_air()) {
+      const uint64_t t = now_us();
+      update_alt(t);
+      if (alt_ch && alt_entry[aw_clock.entry(t + 2000)]) want = alt_ch;
+    } else if (station_on_air()) {
+      set_alt(0);
       const uint8_t s = sta_dev->channel();
       const WifiStation::State st = sta->state();
       const bool joining = station_joining();
@@ -922,6 +1005,12 @@ int main(int argc, char **argv) {
         }
       }
     }
+    if (alt_ch && want != dev.channel() && dev.tx_ba_in_flight()) {
+      const uint64_t t = now_us();
+      if (!drain_since_us) drain_since_us = t;
+      if (t - drain_since_us < kDrainUs) return false;
+    }
+    drain_since_us = 0;
     return move_to(want, want > 14 ? want_w : 20u);
   };
 
@@ -933,10 +1022,12 @@ int main(int argc, char **argv) {
   const size_t kUnicastQueueMax = is_mt7920 ? 512u : 256u;
   std::deque<QueuedTx> unicast_q;
   std::deque<PendingCmd> awdl_tx_q;
+  awdl_follow::SetAside<PendingCmd> set_aside;
 
   std::vector<uint8_t> rx_batch;
   rx_batch.reserve(128 * 1024);
   mtk::RxBaReorder ba_reorder;
+  ba_reorder.set_deliver_late(mtk::chip_uses_late_rx_delivery(dev.chip_id()));
   std::vector<std::array<uint8_t, 33>> addba_responses;
   uint64_t last_active_us = 0;
   constexpr uint64_t kSpinWindowUs = 5000; /* 5 ms active spin before Sleep(1) */
@@ -995,6 +1086,7 @@ int main(int argc, char **argv) {
         if (ch != awdl_channel) {
           log_fmt("channel %u -> %u", awdl_channel, ch);
           awdl_channel = ch;
+          set_alt(0);
           peers.reset_all();
           unicast_q.clear();
           rx_stall.reset_baseline(now_us(), rx_total - rx_self, rx_ambient);
@@ -1049,7 +1141,31 @@ int main(int argc, char **argv) {
 
     /* Send AWDL TX on its own channel, including the scan's home windows. */
     const bool on_awdl_ch = !move_failed && dev.channel() == awdl_channel && (!scan.active || scan.home);
-    if (on_awdl_ch) {
+    /* On the second channel while the phone is there too. The card comes 2 ms early. */
+    const bool on_alt_ch = alt_ch && !on_awdl_ch && !move_failed && !scan.active &&
+                           dev.channel() == alt_ch &&
+                           (alt_entry[aw_clock.entry(now_us())] ||
+                            alt_entry[aw_clock.entry(now_us() + 3000)]);
+    const bool awdl_data_here = on_awdl_ch || on_alt_ch;
+    /* Unicast data stops a little before the card leaves, or its A-MPDUs would go out on the
+     * other channel. */
+    const bool leaving_soon =
+        alt_ch && awdl_data_here &&
+        (alt_entry[aw_clock.entry(now_us() + kLeaveLeadUs)] != 0) != on_alt_ch;
+    /* Only the followed phone is known to be on the second channel. */
+    const auto elsewhere = [&](const uint8_t *dst) {
+      return on_alt_ch && std::memcmp(dst, alt_mac.data(), 6) != 0;
+    };
+    /* Room in the card for the phone's data: less and less towards the end of its entries. */
+    const auto tx_room = [&]() {
+      if (!alt_ch) return true;
+      const Clock::time_point at = Clock::now();
+      const awdl_follow::Phone *p = phones.followed(at);
+      return !p || dev.tx_ba_in_flight() <
+                       p->window.recommended_inflight(at, dev.channel(), kMaxInFlight);
+    };
+    if (on_awdl_ch) set_aside.give_back(awdl_tx_q);
+    if (awdl_data_here) {
       const uint64_t now = now_us();
       while (!awdl_tx_q.empty()) {
         const PendingCmd &c = awdl_tx_q.front();
@@ -1079,6 +1195,13 @@ int main(int argc, char **argv) {
             awdl_tx_q.pop_front();
             continue;
           }
+          if (is_unicast && elsewhere(frame + 4)) {
+            if (set_aside.take_front(awdl_tx_q, kUnicastQueueMax)) tx_stale++;
+            continue;
+          }
+          if (is_unicast && is_data &&
+              (leaving_soon || (!peers.has_known_schedule(frame + 4, now) && !tx_room())))
+            break;
           bool assigned_qos_seq = false;
           uint16_t next_qos_seq = (is_unicast && flen >= 10) ? peers.current_qos_seq(frame + 4) : 0u;
           if (is_data && is_unicast) {
@@ -1113,10 +1236,11 @@ int main(int argc, char **argv) {
                   peers.note_tx_addba_sent(frame + 4, now);
                 }
               }
-              /* Coalesce 2 consecutive unicast Data frames to the same peer into an 802.11
-               * QoS A-MSDU (<= 3839 B) when HW TX BA is active. Zero added latency: only
-               * combines frames already queued in awdl_tx_q. */
-              bool coalesced_amsdu = false;
+              /* Coalesce consecutive unicast Data frames to the same peer into an 802.11 QoS
+               * A-MSDU when HW TX BA is active: two (<= 3839 B), or as many as fit 7987 B for
+               * a 5 GHz peer that takes them, where the radio can send that. Zero added
+               * latency: only combines frames already queued in awdl_tx_q. */
+              size_t amsdu_frames = 0;
               if (dev.uses_infra_tx_ba() && peer_ba_now && awdl_tx_q.size() >= 2) {
                 const uint8_t *f2 = nullptr;
                 size_t l2 = 0;
@@ -1125,16 +1249,27 @@ int main(int argc, char **argv) {
                 if (mtk::parse_tx_radiotap(c2.payload.data(), c2.payload.size(), f2, l2, p2)) {
                   const uint16_t candidate_seq = peers.peek_next_qos_seq(frame + 4);
                   if (mtk::coalesce_tx_amsdu_pair(frame, flen, f2, l2, candidate_seq, qos_buf)) {
+                    amsdu_frames = 2;
+                    const bool long_amsdu =
+                        awdl_channel > 14 &&
+                        dev.use_long_tx_amsdu(frame + 4, peers.max_mpdu(frame + 4));
+                    while (long_amsdu && amsdu_frames < awdl_tx_q.size()) {
+                      const PendingCmd &cn = awdl_tx_q[amsdu_frames];
+                      if (!mtk::parse_tx_radiotap(cn.payload.data(), cn.payload.size(), f2, l2, p2) ||
+                          !mtk::append_tx_amsdu(f2, l2, mtk::kLongAmsduBytes, qos_buf)) {
+                        break;
+                      }
+                      amsdu_frames++;
+                    }
                     next_qos_seq = candidate_seq;
                     frame = qos_buf.data();
                     flen = qos_buf.size();
-                    coalesced_amsdu = true;
                     assigned_qos_seq = true;
                   }
                 }
               }
               /* Upgrade single plain 802.11 Data from awdld to QoS Data TID 0. */
-              if (!coalesced_amsdu && frame[0] == 0x08u) {
+              if (!amsdu_frames && frame[0] == 0x08u) {
                 next_qos_seq = peers.peek_next_qos_seq(frame + 4);
                 const size_t qlen = awdl::build_qos_data(frame, flen, 0, next_qos_seq, qos_buf);
                 if (qlen > 0) {
@@ -1151,7 +1286,7 @@ int main(int argc, char **argv) {
                 tx_params.nss = 2u;
                 tx_params.sgi = true;
               }
-              if (coalesced_amsdu) {
+              if (amsdu_frames) {
                 if (peers.has_known_schedule(frame + 4, now)) {
                   if (unicast_q.size() >= kUnicastQueueMax) break;
                   unicast_q.push_back({std::vector<uint8_t>(frame, frame + flen), tx_params});
@@ -1160,8 +1295,8 @@ int main(int argc, char **argv) {
                   tx_sent++;
                 }
                 peers.commit_qos_seq(frame + 4, next_qos_seq, now);
-                awdl_tx_q.pop_front();
-                awdl_tx_q.pop_front();
+                phones.note_data(frame + 4, now);
+                for (size_t i = 0; i < amsdu_frames; i++) awdl_tx_q.pop_front();
                 continue;
               }
             }
@@ -1183,11 +1318,19 @@ int main(int argc, char **argv) {
             }
           }
           if (awdl::is_awdl_action(frame, flen)) {
-            unsigned counter = 0, period = 0;
-            if (frame_sync(frame, flen, counter, period)) aw_clock.note(c.at_us, counter, period);
+            unsigned counter = 0, period = 0, down = 0, presence = 0;
+            if (frame_sync(frame, flen, counter, period, down, presence)) {
+              if (follow_phone) aw_clock.note_exact(c.at_us, counter, period, down, presence);
+              else aw_clock.note(c.at_us, counter, period);
+            }
             if (timeshare && station_on_air()) {
               rewritten.assign(frame, frame + flen);
               if (awdl_plan::rewrite_frame(rewritten.data(), flen, away, sta_dev->channel())) {
+                frame = rewritten.data();
+              }
+            } else if (alt_ch) {
+              rewritten.assign(frame, frame + flen);
+              if (awdl_plan::rewrite_frame(rewritten.data(), flen, alt_entry.data(), alt_ch)) {
                 frame = rewritten.data();
               }
             }
@@ -1205,13 +1348,15 @@ int main(int argc, char **argv) {
             tx_sent++;
           }
           if (assigned_qos_seq) peers.commit_qos_seq(frame + 4, next_qos_seq, now);
+          if (is_data && is_unicast) phones.note_data(frame + 4, now);
         }
         awdl_tx_q.pop_front();
       }
       dev.kick_tx();
     } else {
-      /* While away from AWDL's channel, bound the backlog and drop stale frames. */
-      while (awdl_tx_q.size() > kUnicastQueueMax) {
+      /* While away from AWDL's channel, bound the backlog and drop stale frames. During a
+       * transfer on two channels the card is back within a few entries: keep the data. */
+      while (!alt_ch && awdl_tx_q.size() > kUnicastQueueMax) {
         awdl_tx_q.pop_front();
         tx_stale++;
       }
@@ -1248,16 +1393,26 @@ int main(int argc, char **argv) {
         rx_ambient++;
       }
       const uint64_t heard = now_us();
-      if (!no_block_ack && f.len >= 16 && f.channel == awdl_channel && on_awdl_ch) {
+      /* awdld and the send gate see the second channel as AWDL's in the phone's sequence. */
+      mtk::RxFrame seen = f;
+      if (alt_ch && awdl::is_awdl_action(f.data, f.len) &&
+          std::memcmp(f.data + 10, alt_mac.data(), 6) == 0) {
+        mapped.assign(f.data, f.data + f.len);
+        if (awdl_follow::map_peer_frame(mapped.data(), mapped.size(), alt_ch, awdl_channel))
+          seen.data = mapped.data();
+      }
+      if (!no_block_ack && f.len >= 16 &&
+          ((on_awdl_ch && f.channel == awdl_channel) || (on_alt_ch && f.channel == alt_ch))) {
         const uint8_t *from = f.data + 10;
         if (awdl::is_awdl_action(f.data, f.len)) {
-          peers.note_action(from, f.data, f.len, heard, awdl_channel, f.dbm);
+          peers.note_action(from, seen.data, seen.len, heard, awdl_channel, f.dbm);
         } else {
           peers.note_other_frame(from, heard, f.dbm);
         }
       }
       if (awdl::is_awdl_action(f.data, f.len)) {
         rx_awdl++;
+        if (follow_phone) phones.note_action(f.data + 10, f.data, f.len, Clock::now(), heard);
         uint8_t seq[16];
         if (awdl::peer_sequence(f.data, f.len, seq) && std::memcmp(seq, peer_seq, 16) != 0) {
           std::memcpy(peer_seq, seq, 16);
@@ -1278,11 +1433,12 @@ int main(int argc, char **argv) {
         rx_to_us++;
         last_awdl_data_us = heard;
         peers.note_unicast_rx(f.data + 10, heard, f.dbm);
+        phones.note_data(f.data + 10, heard);
       }
 
       /* Auto-answer 802.11 ADDBA Request (awdld/OWL does not send ADDBA Response,
        * so without this MT7922 never activates HW RX BlockAck / A-MPDU). */
-      if (!no_block_ack && on_awdl_ch && f.len >= 33 && (f.data[0] & 0xfcu) == 0xd0u &&
+      if (!no_block_ack && awdl_data_here && f.len >= 33 && (f.data[0] & 0xfcu) == 0xd0u &&
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0 && f.data[24] == 3u &&
           f.data[25] == 0u) {
         const uint8_t token = f.data[26];
@@ -1319,7 +1475,7 @@ int main(int argc, char **argv) {
           addba_responses.push_back(resp);
         }
         return;
-      } else if (!no_block_ack && on_awdl_ch && f.len >= 28 && (f.data[0] & 0xfcu) == 0xd0u &&
+      } else if (!no_block_ack && awdl_data_here && f.len >= 28 && (f.data[0] & 0xfcu) == 0xd0u &&
                  std::memcmp(f.data + 4, own_mac.data(), 6) == 0 && f.data[24] == 3u &&
                  f.data[25] == 2u) {
         const uint16_t params = static_cast<uint16_t>(f.data[26] | (f.data[27] << 8));
@@ -1331,7 +1487,7 @@ int main(int argc, char **argv) {
                               });
         }
         return;
-      } else if (!no_block_ack && on_awdl_ch && f.len >= 20 && f.data[0] == 0x84u &&
+      } else if (!no_block_ack && awdl_data_here && f.len >= 20 && f.data[0] == 0x84u &&
                  std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
         ba_reorder.on_bar(f.data, f.len, heard,
                           [&](const uint8_t *d, size_t n, uint8_t ch, int8_t rssi) {
@@ -1344,7 +1500,7 @@ int main(int argc, char **argv) {
       if (filter_active && f.len >= 22 && std::memcmp(f.data + 16, bssid_filter.data(), 6) != 0) {
         return;
       }
-      if (!no_block_ack && on_awdl_ch && f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u &&
+      if (!no_block_ack && awdl_data_here && f.len >= 26 && (f.data[0] & 0x8cu) == 0x88u &&
           std::memcmp(f.data + 4, own_mac.data(), 6) == 0) {
         /* If the peer is reusing a stale RX BA session across a radio restart,
          * send a recipient DELBA so it immediately re-sends ADDBA Request.
@@ -1395,7 +1551,7 @@ int main(int argc, char **argv) {
           return;
         }
       }
-      append_rx_deamsdu(f, rx_batch);
+      append_rx_deamsdu(seen, rx_batch);
     });
 
     if (pipe.connected() && !no_block_ack) {
@@ -1406,13 +1562,14 @@ int main(int argc, char **argv) {
     }
 
     if (!rx_batch.empty()) pipe.send_raw(rx_batch);
-    if (on_awdl_ch && (!addba_responses.empty() || !delba_frames.empty())) {
+    if (awdl_data_here && (!addba_responses.empty() || !delba_frames.empty())) {
       const uint64_t mgmt_now = now_us();
       bool kicked_any = false;
       for (const auto &resp : addba_responses) {
         mtk::TxParams mp{};
         mp.rate_mbps = 6u;
-        const bool to_sched_rsp = peers.has_known_schedule(resp.data() + 4, mgmt_now);
+        const bool to_sched_rsp = elsewhere(resp.data() + 4) ||
+                                  peers.has_known_schedule(resp.data() + 4, mgmt_now);
         if (to_sched_rsp) {
           awdl_tx::enqueue_addba_response_dedup(
               unicast_q, kUnicastQueueMax,
@@ -1427,7 +1584,8 @@ int main(int argc, char **argv) {
         }
       }
       for (const auto &delba : delba_frames) {
-        const bool to_sched_delba = peers.has_known_schedule(delba.data() + 4, mgmt_now);
+        const bool to_sched_delba = elsewhere(delba.data() + 4) ||
+                                    peers.has_known_schedule(delba.data() + 4, mgmt_now);
         if (to_sched_delba && unicast_q.size() < kUnicastQueueMax) {
           mtk::TxParams mp{};
           mp.rate_mbps = 6u;
@@ -1471,7 +1629,7 @@ int main(int argc, char **argv) {
 
     /* Drain queued unicast AWDL frames per peer (strict per-peer FIFO; an Away
      * peer does not block frames addressed to another Open peer). */
-    if (on_awdl_ch && !unicast_q.empty()) {
+    if (awdl_data_here && !leaving_soon && !unicast_q.empty()) {
       const uint64_t now = now_us();
       std::array<std::array<uint8_t, 6>, awdl_tx::AwdlPeerTable::kMaxPeers> blocked_peers{};
       size_t blocked_count = 0;
@@ -1490,7 +1648,8 @@ int main(int argc, char **argv) {
             ++idx;
             continue;
           }
-          if (!peers.is_gate_open(dst, now)) {
+          if (!tx_room()) break;
+          if (elsewhere(dst) || !peers.is_gate_open(dst, now)) {
             if (blocked_count < blocked_peers.size()) {
               std::memcpy(blocked_peers[blocked_count++].data(), dst, 6);
             }
@@ -1508,6 +1667,11 @@ int main(int argc, char **argv) {
             unicast_q.erase(unicast_q.begin() + static_cast<ptrdiff_t>(idx));
             continue;
           }
+        }
+        if (dst && mtk::long_amsdu_stranded(q.frame.size(), dev.peer_tx_ba_active(dst, 0))) {
+          tx_stale++;
+          unicast_q.erase(unicast_q.begin() + static_cast<ptrdiff_t>(idx));
+          continue;
         }
         if (!dev.transmit(q.frame.data(), q.frame.size(), q.params, false)) break;
         unicast_q.erase(unicast_q.begin() + static_cast<ptrdiff_t>(idx));
@@ -1528,14 +1692,19 @@ int main(int argc, char **argv) {
       if (dev.last_rxv0()) {
         std::snprintf(rxv0_s, sizeof(rxv0_s), " rxv0=0x%08x", dev.last_rxv0());
       }
+      char late_s[32] = "";
+      if (ba_reorder.late()) {
+        std::snprintf(late_s, sizeof(late_s), " late=%llu",
+                      static_cast<unsigned long long>(ba_reorder.late()));
+      }
       log_fmt("rx: %llu frames, %llu awdl, %llu addressed to us, %llu our own echoes, "
-              "ba=%llu/%llu/%llu/%llu%s%s; tx: %llu acked, %llu failed",
+              "ba=%llu/%llu/%llu/%llu%s%s%s; tx: %llu acked, %llu failed",
               static_cast<unsigned long long>(rx_total), static_cast<unsigned long long>(rx_awdl),
               static_cast<unsigned long long>(rx_to_us), static_cast<unsigned long long>(rx_self),
               static_cast<unsigned long long>(ba_reorder.duplicates()),
               static_cast<unsigned long long>(ba_reorder.timeouts()),
               static_cast<unsigned long long>(ba_reorder.reordered()),
-              static_cast<unsigned long long>(ba_reorder.resyncs()), reasm_s, rxv0_s,
+              static_cast<unsigned long long>(ba_reorder.resyncs()), reasm_s, rxv0_s, late_s,
               static_cast<unsigned long long>(awdl_tx_acked),
               static_cast<unsigned long long>(awdl_tx_failed));
       if (sta && sta_dev) {

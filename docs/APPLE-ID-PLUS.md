@@ -1,83 +1,38 @@
-# Apple ID Plus：调研与实现边界
+# Apple ID Plus
 
-状态：Windows WebView2/FIDO 隔离原型已通过离线测试，并完成真实账户的 FIDO 登录、非 FIDO 短信验证码阶段与 AirDrop 证书签发验证；核心已接入默认关闭的内置 `appleidplus` 账户模块，工具链已构建、本地化并保留标准 SMS/设备码回退，尚待在主界面完成端到端验证。基线：`upstream/main` `fbe4051`（上游最新已到 `19b3ea9`，提交前需重新对齐）。
+[English](APPLE-ID-PLUS.en.md)
 
-原型代码：`plugins/apple-id-plus/auth/`；构建准备脚本：`scripts/prepare-appleid-plus.py`；本地交互测试：`scripts/test-appleid-plus.ps1`；内置模块：`app/client/modules/appleidplus/`。
+Apple ID Plus 是 nekodrop 的内置账户插件，用于在 Windows 上登录 Apple ID、获取 AirDrop 身份并同步联系人。它沿用现有的 Apple ID 设置页面，支持在 Apple 要求验证时通过 Windows 安全对话框使用实体安全密钥（FIDO）；普通账户仍可使用设备验证码或短信验证码。
 
-## Windows 原生桌面设置
+## 安装与登录
 
-- 在插件商店安装 Apple ID Plus 时，确认后将随包的 Apple Root CA（指纹 `611e5b662c593a08ff58d14ae22452d198df6c60`）加入 `LocalMachine\Root`，供 WebView2 验证 TLS。它影响该电脑的所有用户；不会忽略 TLS 错误。移除模块或卸载时只删除安装器记录为自己导入的根。装好后 Plus 登录仍默认关闭。旧版本已装 Plus 但没有信任此根时，可在商店移除后重新安装；自动升级不会替已有用户同意新增的整机信任。
-- **禁用请求头回退**：无自定义请求头时使用 iCloud 15.11；跳过此前保存的回退配置，不再转到其他客户端配置。同一配置内的网络重试与短信、设备验证码、FIDO 流程不变。不能解决首次请求就返回的 `-22410`。
-- **使用应用专用密码读取联系人**：启用后，登录不再申请联系人 token，自动刷新也不会用缓存 token 读通讯录。密码通过 Windows DPAPI 按当前 Windows 用户加密保存，可在 Apple ID 设置中保存、更新或清除；手动点 **刷新身份** 时用当前登录账户的应用专用密码读取 CardDAV，失败保留旧联系人，不改变 AirDrop 身份和续期的凭据。关闭此选项、退出登录或移除 Plus 时清除已保存密码；关闭后使用原有的登录 token，若之前没取得 token，可重新登录。
+1. 打开 **设置 → 插件 → 账号**，选中内置的 **Apple ID Plus** 并应用更改。安装会请你确认把随包提供的 Apple Root CA 加入 **本机受信任的根证书库**，供 WebView2 验证登录连接。此信任设置对电脑上的所有用户生效；移除插件时，安装器只撤销它自己添加且有记录的证书。
+2. 打开 **设置 → 账号**，在 Apple ID 设置中启用 **Apple ID Plus**，再选择 **登录 Apple ID…**。安装插件本身不会切换登录方式。
+3. 登录后等待 AirDrop 身份就绪。身份包含 Apple 签发的证书和验证记录；若 Apple 暂时未发放令牌，nekodrop 会在后续刷新中继续尝试。身份就绪后，可在接收设置中选择 **仅限联系人**。
 
-## 目标
+开启了 iCloud 高级数据保护（ADP）的账户也可以尝试使用 Plus。登录和身份签发仍取决于 Apple 对该账户的验证结果。
 
-对齐核心 Apple ID 的 AirDrop 身份、续期、退出和联系人能力，支持开启实体安全密钥（FIDO）或 iCloud 高级数据保护（ADP）的账户。不要求用户关闭这些保护；不将 iCloud 加密数据解密作为目标。
+## 联系人与登录选项
 
-## 已核实的实现
+| 选项 | 作用 |
+| --- | --- |
+| **使用应用专用密码读取联系人** | 在 Apple ID 设置里保存应用专用密码，再点 **刷新身份** 同步 iCloud 联系人。此模式使用 CardDAV，而不是登录时取得的联系人令牌。同步失败会保留旧联系人。密码由当前 Windows 用户的 DPAPI 保护；启用 TPM 后随该账户一并受 TPM 保护。 |
+| **禁用请求头回退** | 没有自定义请求头时固定使用 iCloud 15.11 配置，便于排查自动切换配置导致的问题。同一配置内的网络重试、短信、设备验证码和安全密钥验证照常进行。通常保留默认即可。 |
 
-### nekodrop
+如不使用 iCloud 同步，也可在 Apple ID 页面导入 `.vcf` 联系人。关于 AirDrop 身份、联系人模式和导入，参见 [AirDrop「仅限联系人」](wiki/Apple-ID-Contacts-Only.md)。
 
-- `app/NekoDrop.Core/Identity/AppleIdentity.cs`：核心身份至少需要 `certificate.der`、`key.pk8.der`、`validation_record.cms`；写入通过 `AppleIdentity.Writer` 协调。
-- `app/client/AppleIdSession.cs`：负责 helper 登录、刷新、退出及日志导出；目前使用 `appleid.exe`。`-22410` 也可能由旧 ADI 引起，不能仅凭错误码判断账户启用了 ADP/FIDO。
-- `scripts/fetch-deps.ps1`：WirDrop 固定于 `7c5308ca7fb9ee3d375e4c4ca93f7f9d6a7542a6`。其 `crates/appleid/src/aidc.rs` 使用 GSA 应用令牌获取 AirDrop 证书及验证记录。PET、App Store 登录态或浏览器 cookie 不能直接视为这些材料。
-- `docs/PLUGINS.md`：第三方 API 3 仅支持 `transport`/`integration`，没有账户身份写入权限。AppContainer 不允许插件直接写核心身份目录。因此不能只打包一个账户 manifest 就宣称已集成。
+## 用 TPM 保护此账户
 
-### fdkevin0/ipatool
+**启用 TPM 保护**是支持此功能的 Windows GPUI 客户端提供的可选功能，默认关闭，需要可用的 TPM 2.0。它把登录会话、AirDrop 令牌和已保存的应用专用密码绑定到当前 Windows 用户及这台电脑，并让 AirDrop 使用 TPM 内新建的不可导出私钥。它主要防止离线复制凭据；实体安全密钥仍按 Apple 的登录要求使用。
 
-参考分支：[feat/security-key-login](https://github.com/fdkevin0/ipatool/tree/8f2c2d4838e695678e8d415699d2f4d0d4c541a2)。不是默认 main 分支。
+- **已有登录**：保持登录，在 Apple ID Plus 设置中点击 **启用 TPM 保护**。nekodrop 会迁移可用的登录凭据和联系人哈希，并为 TPM 新密钥向 Apple 重新申请 AirDrop 证书。签发可能需要几分钟，请等到迁移结束。成功后会清理旧软件私钥和旧登录凭据；迁移失败时原身份保留，若 Apple 会话已失效可重新登录后再试。
+- **首次登录**：可以先启用 TPM 保护，再登录以创建受保护的 AirDrop 身份。
+- **切回标准模式或移除 Plus**：先退出受 TPM 保护的账户。保护期间 Plus 开关保持开启，因为该身份的登录与续期依赖 Plus。退出后可以关闭 Plus，并按标准方式重新登录。导入 Mac 身份也请在退出后进行。
+- **更换电脑、重置 TPM 或重装系统**：若原凭据无法解封，请在新环境重新登录。复制旧凭据目录不能代替重新登录。
 
-`internal/securitykey/securitykey.go` 的路径为：
+## 常见问题
 
-1. 进行 GSA 认证，获得二次验证上下文。
-2. GET `https://gsa.apple.com/auth` 建立验证会话。
-3. GET `/auth/verify/security/key`，读取 `fsaChallenge`。
-4. 校验 RP ID 为 `apple.com`、挑战及 credential ID 的编码和长度。
-5. 请求硬件安全密钥 assertion，校验 RP hash、用户在场标志及 credential allowlist。
-6. POST assertion，随后重新执行 SRP 获取 PET；HTTP 200 不代表已有可用会话。
-
-该分支的硬件后端是 macOS/libfido2。它补齐的是 **GSA 的安全密钥二次验证**，并非绕过 GSA，也没有证明能解决 ADP 账户在初始认证阶段被拒绝的问题。Windows 后端和 AirDrop 应用令牌获取还需要单独验证。
-
-其他对照：
-
-- [XcodesApp PR #617](https://github.com/XcodesOrg/XcodesApp/pull/617)：安全密钥认证及 libfido2 路径。
-- [FindMyFlipper PR #145](https://github.com/MatthewKuKanich/FindMyFlipper/pull/145)：Python/FIDO 的 GSA 实验实现；PR 不是产品支持承诺。
-- [Apple：如何开启高级数据保护](https://support.apple.com/108756)：Windows 客户端版本要求包括 iCloud for Windows 14.1 或更新版本，不提供 AirDrop 身份令牌交换协议。
-- nekodrop [#89](https://github.com/zheznanohana/nekodrop/issues/89)、[#98](https://github.com/zheznanohana/nekodrop/issues/98)：现有需求与失败报告。
-
-## 实现边界与后续验证
-
-### 1. 先证明认证链路
-
-将失败分类为初始 GSA 拒绝、安全密钥二次验证、应用令牌获取、证书签发、联系人同步。不把这些阶段混为“登录失败”。
-
-- 能获得 FIDO challenge：移植严格校验和取消/超时语义，评估 Windows WebAuthn 或 libfido2 后端及 AppContainer 兼容性。
-- 初始阶段即被拒绝：研究最新版 iCloud for Windows 的受支持登录路径。不能假设改 User-Agent、浏览器登录或 ipatool PET 可以解决。
-- 只有获得核心所需的证书、私钥和验证记录，并验证其一致性，才算 AirDrop 身份创建成功。
-
-### 2. 最小、受限的账户提供者扩展
-
-协议名称与版本需在实现前确定，不提前加入未经实现的权限：
-
-- 插件只管理自身认证会话；不获得任意核心文件读写或其他提供者令牌读取权限。
-- 核心通过显式用户操作选择提供者，并承接身份提交、验证及切换；后台插件不能静默覆盖现有身份。
-- 身份材料设置大小和格式上限，验证证书/私钥匹配、有效期、CMS 签名及账户绑定；不能只检查文件存在。
-- 核心持有 Writer 锁，以暂存目录加回滚的方式提交完整身份；失败或取消保留原身份。
-- 明确刷新、注销、卸载及提供者停用行为。注销仅清除当前提供者所属会话，不误删其他 Apple 应用状态。
-- 密钥和会话使用适当的 Windows 用户级保护；不得进入日志、命令行、普通设置项或诊断报告。
-
-### 3. 验证矩阵
-
-- 普通账户、安全密钥账户、ADP 账户、同时开启两者的账户。
-- 取消、超时、拔出安全密钥、错误 PIN、网络中断及服务端协议变化。
-- 非法 RP、超大挑战、非 allowlist credential、缺少用户在场标志。
-- 证书/私钥不匹配、过期身份、不完整材料、恶意路径、并发刷新和切换失败回滚。
-- 核心原有 Apple ID 流程不回归；真实 AirDrop 联系人模式收发与续期验证。
-
-## 下一步验证与可选材料
-
-优先验证 FIDO，不以 iCloud for Windows 研究材料作为前置。用户可自行选择在测试时临时关闭 ADP、保持安全密钥开启，隔离验证 FIDO；测试后恢复 ADP。先确认 Windows 对话框、取消和安全密钥验证，再确认应用令牌及 AirDrop 身份签发。离线测试不能替代这些真实账户验证。
-
-若开启 ADP 后仍在初始 GSA 阶段被拒绝，再需要最新版 iCloud for Windows 的安装包或合法安装目录路径及确切版本，以研究现代认证路径。先做离线文件与接口检查，不自动运行安装器或更改现有 iCloud 状态。
-
-不需要账户密码、安全密钥 PIN、恢复密钥、cookie、会话数据库或未经脱敏的网络抓包。真实账户验证另行由用户参与授权。
+- **登录成功但暂时没有 AirDrop 身份**：等待一段时间后点 **刷新身份**，检查证书和验证记录是否已就绪。
+- **联系人同步失败**：确认应用专用密码属于当前账户，再试 **刷新身份**。如果使用的是登录令牌且登录时未获取联系人权限，重新登录可再次申请。
+- **遇到 `-22410`**：这是 Apple 登录阶段的错误，可能与本机 Apple 设备注册信息有关。可先看 [排障说明](SUPPORT.zh-CN.md)，再按提示检查 ADI。
+- **TPM 迁移失败**：保留原账户，先记录错误提示。迁移日志在 `%LOCALAPPDATA%\nekodrop\appleid-tpm-migration.log`；反馈时只提供脱敏后的失败阶段和错误码。

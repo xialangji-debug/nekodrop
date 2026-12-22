@@ -1390,7 +1390,7 @@ bool IwxDevice::stop() {
   _proxy.set_close_ops({});
   _open = false;
   _phy_added = _mac_added = _binding_added = _link_added = _link_active = _sta_added = _queue_enabled = false;
-  _station_beside = _listener_pending = false;
+  _station_beside = _listener_pending = _waiting_for_awdl_address = false;
   _listener_spent = _listener_restart_requested = false;
   _listener_epoch = 0;
   _sta_link_added = _sta_link_active = _sta_paused = false;
@@ -3521,6 +3521,10 @@ bool IwxDevice::listener_ensure(const char *reason) {
     _listener_pending = false;
     return false;
   }
+  if (_waiting_for_awdl_address) {
+    _log("station: listener waits for the initial AWDL address");
+    return true;
+  }
   if (_scan_running) {
     if (!_listener_pending) _log("station: listener waits for the firmware scan");
     _listener_pending = true;
@@ -3621,6 +3625,14 @@ bool IwxDevice::set_channel(uint8_t channel, unsigned width_mhz) {
 }
 
 bool IwxDevice::set_address(const uint8_t address[6]) {
+  /* BE200 and BE201 (7740): association can beat awdld's first SET_ADDRESS. Save the
+   * one listener creation per boot for that address, even if it matches the
+   * initial hardware address. If association comes second it does the add. */
+  if (_waiting_for_awdl_address) {
+    _waiting_for_awdl_address = false;
+    std::memcpy(_address.data(), address, 6);
+    return !_sta_assoc || listener_ensure("initial AWDL address");
+  }
   if (std::memcmp(address, _address.data(), 6) == 0) return true;
   if (late_listener() && listener_state() == iwx_listener::State::Up) {
     /* A late listener gets exactly one creation per firmware boot. awdld

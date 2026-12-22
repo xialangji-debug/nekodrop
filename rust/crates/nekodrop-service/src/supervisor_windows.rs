@@ -439,7 +439,7 @@ impl HardwareBackend for WindowsHardwareBackend {
             })
         }
     }
-    fn awdl(&self, ch: i32, he: bool, single: bool, stable: bool, g: u64) -> Result<()> {
+    fn awdl(&self, ch: i32, he: bool, single: bool, stable: bool, no_rotation: bool, g: u64) -> Result<()> {
         let exe = self.root.join("awdl/awdld.exe");
         let mut args = vec!["-c".into(), ch.to_string()];
         if he && runner::probe_awdld_high_throughput(&exe) {
@@ -450,6 +450,9 @@ impl HardwareBackend for WindowsHardwareBackend {
         }
         if stable && runner::probe_awdld_fixed_address(&exe) {
             args.extend(["-a".into(), runner::stable_awdl_mac().into()])
+        }
+        if no_rotation && runner::probe_awdld_no_rotation(&exe) {
+            args.push("-R".into());
         }
         self.children.lock().unwrap_or_else(|e| e.into_inner()).awdl = Some(self.spawn(&exe, args, g, false)?);
         let token = self.awdl_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);

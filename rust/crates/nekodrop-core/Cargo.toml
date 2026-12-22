@@ -16,6 +16,7 @@ hex.workspace = true
 md-5 = "0.10"
 nekodrop-contracts.workspace = true
 p256.workspace = true
+plist = "1"
 pkcs1 = "0.7"
 pkcs8 = { version = "0.10", features = ["encryption", "pem", "3des"] }
 rand = "0.8"

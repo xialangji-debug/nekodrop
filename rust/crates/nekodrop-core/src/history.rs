@@ -22,6 +22,9 @@ pub struct TransferRecord {
     pub peer: String,
     pub name: String,
     pub paths: Vec<String>,
+    /// Post-sort originals keyed by index in paths. Copy actions use only paths.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub original_paths: std::collections::BTreeMap<usize, String>,
     /// Web URL (http/https) when this record represents a shared link.
     pub url: String,
     pub bytes: u64,
@@ -41,6 +44,7 @@ impl Default for TransferRecord {
             peer: String::new(),
             name: String::new(),
             paths: Vec::new(),
+            original_paths: Default::default(),
             url: String::new(),
             bytes: 0,
             status: "done".to_string(),
@@ -181,23 +185,15 @@ impl TransferHistory {
                 }
             }
         } else if ext == "webloc" {
-            let Ok(text) = fs::read_to_string(path) else {
+            if meta.len() > 256 * 1024 {
                 return String::new();
-            };
-            if let Ok(re) = regex::Regex::new(r"(?i)<string>\s*(https?://[^<\s]+)\s*</string>") {
-                if let Some(caps) = re.captures(&text) {
-                    let raw = caps[1]
-                        .trim()
-                        .replace("&amp;", "&")
-                        .replace("&lt;", "<")
-                        .replace("&gt;", ">")
-                        .replace("&quot;", "\"")
-                        .replace("&#39;", "'");
-                    return if Self::is_web_url(&raw) {
-                        raw
-                    } else {
-                        String::new()
-                    };
+            }
+            if let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_file(path) {
+                if let Some(url) = dict.get("URL").and_then(plist::Value::as_string) {
+                    let url = url.trim();
+                    if Self::is_web_url(url) {
+                        return url.to_owned();
+                    }
                 }
             }
         } else if ext == "txt" && meta.len() <= 4096 {
@@ -335,6 +331,20 @@ fn host_is_valid(host: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn webloc_only_uses_the_url_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("link.webloc");
+        for (value, expected) in [
+            ("<key>URL</key><string>https://example.org/?a=1&amp;b=2</string>", "https://example.org/?a=1&b=2"),
+            ("<key>URL</key><string>file:///other</string>", ""),
+            ("", ""),
+        ] {
+            fs::write(&file, format!("<plist><dict><key>Other</key><string>https://example.org/other</string>{value}</dict></plist>")).unwrap();
+            assert_eq!(TransferHistory::try_read_url_file(&file), expected);
+        }
+    }
 
     #[test]
     fn mixed_text_is_not_a_shortcut() {
@@ -491,6 +501,7 @@ mod tests {
             peer: "MacBook".to_string(),
             name: "IMG_0001.HEIC".to_string(),
             paths: vec!["C:\\Drop\\IMG_0001.HEIC".to_string()],
+            original_paths: Default::default(),
             url: String::new(),
             bytes: 4_194_304,
             status: "failed".to_string(),
@@ -502,6 +513,21 @@ mod tests {
         TransferHistory::save(&path, std::slice::from_ref(&item)).unwrap();
         let loaded = TransferHistory::load(&path);
         assert_eq!(loaded, vec![item]);
+    }
+
+    #[test]
+    fn converted_originals_round_trip_without_changing_copy_paths() {
+        let mut row: TransferRecord =
+            serde_json::from_str(r#"{"Paths":["first.jpg","note.txt","last.jpg"]}"#).unwrap();
+        assert!(row.original_paths.is_empty());
+        assert!(serde_json::to_value(&row).unwrap().get("OriginalPaths").is_none());
+        row.original_paths.insert(0, "first.heic".into());
+        row.original_paths.insert(2, "last.heif".into());
+        let path = test_dir("originals").join("history.json");
+        TransferHistory::save(&path, std::slice::from_ref(&row)).unwrap();
+        let loaded = TransferHistory::load(&path);
+        assert_eq!(loaded[0].paths, ["first.jpg", "note.txt", "last.jpg"]);
+        assert_eq!(loaded[0].original_paths, row.original_paths);
     }
 
     #[test]

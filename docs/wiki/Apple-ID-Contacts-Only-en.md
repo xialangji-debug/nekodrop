@@ -36,12 +36,12 @@ Click **Sign in with Apple ID…**, enter your Apple ID (e-mail or phone) and pa
 
 ### Apple ID Plus (`v3.3.5+`, optional, for hardware security keys)
 
-If your Apple ID uses **hardware security keys (FIDO)**, standard sign-in is rejected by Apple. Starting in `v3.3.5`, you can try the optional **Apple ID Plus** account plugin ([#541](https://github.com/zheznanohana/nekodrop/issues/541); see [APPLE-ID-PLUS.md](https://github.com/zheznanohana/nekodrop/blob/main/docs/APPLE-ID-PLUS.md) for architecture and limits):
+If your Apple ID uses **hardware security keys (FIDO)**, standard sign-in is rejected by Apple. Starting in `v3.3.5`, you can try the optional **Apple ID Plus** account plugin ([#541](https://github.com/zheznanohana/nekodrop/issues/541); see the [Apple ID Plus guide](https://github.com/zheznanohana/nekodrop/blob/main/docs/APPLE-ID-PLUS.en.md)):
 
-1. Install **Apple ID Plus** under **Settings → Plugins → Account** and apply changes.
+1. Select the built-in **Apple ID Plus** plugin under **Settings → Plugins → Accounts** and apply changes.
 2. Go back to **Settings → Accounts** and **explicitly enable Apple ID Plus** in Apple ID settings before signing in.
 
-Installing the plugin alone does not change how sign-in works; disabling or removing it, or an unavailable module list, falls back to standard sign-in. Note that module switching was verified offline and has not been tested with every security key or account configuration.
+Enabling the plugin in the plugin list does not change the sign-in method by itself. For standard sign-in, turn the Plus switch off. If TPM protection is enabled, sign out of the protected Apple ID before turning Plus off or removing the plugin.
 
 ### Common sign-in failures
 

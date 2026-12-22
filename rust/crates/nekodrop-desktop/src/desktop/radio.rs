@@ -28,9 +28,35 @@ impl Default for Radio {
         }
     }
 }
+#[cfg(test)]
+#[test]
+fn startup_and_settings_reload_use_only_the_tpm_profile() {
+    use nekodrop_core::{identity::{APPLE_TPM_KEY, APPLE_TPM_PROFILE}, persistence::AppPaths};
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let identity = root.path().join(APPLE_TPM_PROFILE).join("identity");
+    fs::create_dir_all(&identity).unwrap();
+    for name in ["certificate.der", APPLE_TPM_KEY, "validation_record.cms"] {
+        fs::write(identity.join(name), b"fixture").unwrap();
+    }
+    let core = CoreRuntime::new(AppPaths::new(root.path(), root.path()), vec![]);
+    let radio = Radio::default();
+    let mut settings = Settings {
+        apple_id_on: true, discoverable: true, receive: "contacts".into(), ..Default::default()
+    };
+    for (prefix, hash) in [("a1b2", [0xa1, 0xb2]), ("c3d4", [0xc3, 0xd4])] {
+        fs::write(identity.join("contact_hashes.txt"), format!("{prefix}{}\n", "0".repeat(60))).unwrap();
+        radio.refresh_wake_policy(&core, &settings);
+        assert_eq!(*radio.wake_policy.read().unwrap(), WakePolicy::Contacts([hash].into()));
+        settings.language = "ja".into();
+    }
+    assert!(!root.path().join("appleid").exists());
+}
+
 impl Radio {
-    fn refresh_wake_policy(&self, d: &Desktop, s: &Settings) {
-        let identity_dir = d.core.paths().settings.with_file_name("appleid");
+    fn refresh_wake_policy(&self, core: &CoreRuntime, s: &Settings) {
+        let data = core.paths().settings.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let identity_dir = nekodrop_core::identity::apple_profile(data);
         let next = if !s.discoverable || s.receive == "off" {
             WakePolicy::Off
         } else {
@@ -46,7 +72,7 @@ impl Radio {
         *self.wake_policy.write().unwrap_or_else(|e| e.into_inner()) = next;
     }
     pub fn start(&self, app: &AppHandle, d: &Desktop, s: &Settings) {
-        self.refresh_wake_policy(d, s);
+        self.refresh_wake_policy(&d.core, s);
         let h = app.clone();
         let policy = self.wake_policy.clone();
         let policy_cb = self.wake_policy.clone();
@@ -100,7 +126,7 @@ impl Radio {
         }
     }
     pub fn configure(&self, app: &AppHandle, d: &Desktop, s: &Settings) {
-        self.refresh_wake_policy(d, s);
+        self.refresh_wake_policy(&d.core, s);
         let looking = d.transfers.lock().unwrap().is_looking();
         let mut slot = self.quick.lock().unwrap();
         if !s.quick_share_on {

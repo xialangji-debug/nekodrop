@@ -34,7 +34,24 @@ pub const SELF_SIGNED_KEY_FILE: &str = "key.self-signed.pem";
 /// Not the folder of the receiver's self-signed certificate: the engine finds
 /// that one itself.
 pub fn apple_identity_dir(data: &Path) -> PathBuf {
-    data.join("appleid").join("identity")
+    apple_profile(data).join("identity")
+}
+
+pub const APPLE_TPM_PROFILE: &str = "appleid-plus-tpm-v1";
+pub const APPLE_TPM_KEY: &str = "key.cng-tpm-v1";
+
+pub fn is_tpm_profile(profile: &Path) -> bool {
+    profile.file_name().and_then(|name| name.to_str()) == Some(APPLE_TPM_PROFILE)
+}
+
+pub fn apple_profile(data: &Path) -> PathBuf {
+    let protected = data.join(APPLE_TPM_PROFILE);
+    // A damaged/inaccessible protected profile must not reselect legacy.
+    if !matches!(protected.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        protected
+    } else {
+        data.join("appleid")
+    }
 }
 
 /// Encodes `der` as a standard 64-column PEM block with a trailing `\n`,

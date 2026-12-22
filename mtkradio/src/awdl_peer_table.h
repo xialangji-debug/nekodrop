@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "awdl_schedule.h"
+#include "mtk_caps.h"
 
 namespace awdl_tx {
 
@@ -96,6 +97,7 @@ class AwdlPeerTable {
     uint64_t gate_since_us = 0;
     uint64_t gate_limit_us = 0;
     uint8_t gate_kind = 0;
+    uint16_t max_mpdu = 0; /* what it says it receives, 0 until it does */
   };
 
   AwdlPeerTable() { reset_all(); }
@@ -146,6 +148,7 @@ class AwdlPeerTable {
     bool bad = false;
     if (awdl_sched::peerSyncFromAction(frame, len, &info, &bad)) {
       Entry &e = find_or_alloc(from, heard_us, rssi);
+      if (const uint16_t max_mpdu = mtk::awdl_peer_max_mpdu(frame, len)) e.max_mpdu = max_mpdu;
       e.last_heard_us = heard_us;
       if (rssi > -127) e.last_rssi = rssi;
       e.sched.notePeerFrame(heard_us);
@@ -228,6 +231,11 @@ class AwdlPeerTable {
     }
     e->gate_limit_us = 0;
     return true;
+  }
+
+  uint16_t max_mpdu(const uint8_t dst[6]) const {
+    const Entry *e = find(dst);
+    return e ? e->max_mpdu : 0u;
   }
 
   uint16_t current_qos_seq(const uint8_t dst[6]) const {

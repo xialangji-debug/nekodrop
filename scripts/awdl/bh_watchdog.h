@@ -8,14 +8,17 @@
  * clean PEER_ADD entry.
  *
  * This header-only state machine detects that signature conservatively:
- *   1. Multiple unicast TX frames sent to a specific peer with zero unicast RX
- *      replies over a sustained window (2.5 s when idle, 15 s if unicast RX
- *      was active within the last 30 s: an iPhone leaves the channel for
- *      several seconds in the middle of a transfer and then comes back, while
- *      a new MAC address ends the transfer, #478).
- *   2. That SAME peer continued sending AWDL Action frames at least 1.0 s
- *      AFTER our first unanswered unicast TX (proving the peer is awake and
- *      on-channel, not asleep or out of range).
+ *   1. Only unicast TX to a peer that can hear it counts: it advertises our channel
+ *      in at least 3 of its 16 slots and sent an Action frame within the last
+ *      2 s. An idle iPhone advertises 1 slot and often does not answer a TCP SYN
+ *      or its retries (#537); a deep-idle iPhone Air advertises 3 (#231).
+ *   2. 4 such TX over 14 s with zero unicast RX replies from any peer: longer
+ *      than an iPhone leaves the channel in the middle of a transfer, which a
+ *      new MAC address would end (#478), and short enough for the fifth SYN of
+ *      a send's connect (0, 1, 3, 7, 15 s) to trigger. /Discover gives up after
+ *      10 s, so it takes a second one within 10 s of the last SYN. A longer gap
+ *      starts over: the peer may have been away, and its silence then would
+ *      count against it as soon as it is back.
  *   3. Rate-limited by a 15 s anti-flap cooldown (and 5 s backoff on local
  *      rotation failure). While rotations do not get a conversation going, the
  *      cooldown doubles up to 2 min: the old address was not the reason, and
@@ -29,13 +32,12 @@
 #include <string.h>
 
 #define BH_WD_PEERS 4
-#define BH_WD_IDLE_MIN_TX 3u
-#define BH_WD_IDLE_MIN_ELAPSED_US 2500000ULL
-#define BH_WD_ACTIVE_MIN_TX 5u
-#define BH_WD_ACTIVE_MIN_ELAPSED_US 15000000ULL
-#define BH_WD_RECENT_RX_US 30000000ULL
-#define BH_WD_ACTION_ADVANCE_US 1000000ULL
-#define BH_WD_BURST_RESET_US 15000000ULL
+#define BH_WD_MIN_TX 4u
+#define BH_WD_MIN_ELAPSED_US 14000000ULL
+#define BH_WD_MIN_SLOTS 3
+#define BH_WD_ACTION_FRESH_US 2000000ULL
+/* SYNs of one connect are up to 8 s apart, plus the wait for a shared slot. */
+#define BH_WD_BURST_RESET_US 10000000ULL
 #define BH_WD_COOLDOWN_US 15000000ULL
 #define BH_WD_MAX_COOLDOWN_SHIFT 3u
 #define BH_WD_FRUITFUL_RX 8u
@@ -133,14 +135,17 @@ static inline int bh_watchdog_eth_expects_reply(const uint8_t *eth, int len) {
 /* Records one unicast Data TX to `dst_mac`. Returns 1 iff MAC rotation should
  * fire now; caller must then call bh_watchdog_note_rotated() or
  * bh_watchdog_note_failed() based on the real outcome.
+ * `peer_slots` is how many of the peer's 16 advertised slots are on our channel.
  * `peer_rssi` is the peer's latest Action-frame RSSI in dBm (0 or <= -127 if
  * unavailable). */
 static inline int bh_watchdog_on_tx(struct bh_watchdog *wd, const uint8_t dst_mac[6],
 				    uint64_t now_us, uint64_t peer_last_action_us,
-				    int peer_rssi) {
+				    int peer_slots, int peer_rssi) {
 	if (!wd->enabled)
 		return 0;
 	if (peer_rssi > -127 && peer_rssi < BH_WD_MIN_RSSI_DBM)
+		return 0;
+	if (peer_slots < BH_WD_MIN_SLOTS || now_us > peer_last_action_us + BH_WD_ACTION_FRESH_US)
 		return 0;
 
 	int idx = -1;
@@ -176,14 +181,7 @@ static inline int bh_watchdog_on_tx(struct bh_watchdog *wd, const uint8_t dst_ma
 		return 0;
 	uint64_t elapsed = now_us - s->first_tx_us;
 
-	int recent_rx = (wd->last_rx_us != 0 && now_us >= wd->last_rx_us &&
-			 (now_us - wd->last_rx_us) < BH_WD_RECENT_RX_US);
-	uint32_t need_tx = recent_rx ? BH_WD_ACTIVE_MIN_TX : BH_WD_IDLE_MIN_TX;
-	uint64_t need_el = recent_rx ? BH_WD_ACTIVE_MIN_ELAPSED_US : BH_WD_IDLE_MIN_ELAPSED_US;
-
-	if (s->tx_count < need_tx || elapsed < need_el)
-		return 0;
-	if (peer_last_action_us < s->first_tx_us + BH_WD_ACTION_ADVANCE_US)
+	if (s->tx_count < BH_WD_MIN_TX || elapsed < BH_WD_MIN_ELAPSED_US)
 		return 0;
 	if (wd->last_rotate_us != 0 && now_us >= wd->last_rotate_us &&
 	    (now_us - wd->last_rotate_us) < bh_watchdog_cooldown_us(wd))

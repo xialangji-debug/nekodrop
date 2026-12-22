@@ -799,7 +799,7 @@ async fn run(
     let mut tr = transfers::Transfers::default();
     let mut race = race::Bridge::default();
     let (race_tx,mut race_rx)=mpsc::unbounded_channel();
-    let identity_dir=d.core.paths().settings.with_file_name("appleid");
+    let mut identity_dir=nekodrop_core::appleid::AppleIdentity::default_out_dir();
     let mut renewal=renewal::Renewal::new(std::time::Instant::now());
     let (identity_tx,mut identity_rx)=mpsc::unbounded_channel();
     let mut send_visible=false;
@@ -932,6 +932,7 @@ async fn run(
         }
         match input {
             Input::Identity(automatic,changed,pending)=>{
+                identity_dir=nekodrop_core::appleid::AppleIdentity::default_out_dir();
                 let now=std::time::Instant::now();
                 if automatic{
                     renewal.finish(now,settings.apple_id_on,&identity_dir,changed);
@@ -1045,10 +1046,10 @@ async fn run(
                         requests.spawn(async move {
                             tokio::select! {
                                 biased;
-                                _=tx.closed(), if !matches!(name, "remove_plugin" | "install_plugin_file" | "install_store_plugin" | "update_all_plugins" | "set_builtin_modules")=>{},
+                                _=tx.closed(), if !matches!(name, "remove_plugin" | "install_plugin_file" | "install_store_plugin" | "update_all_plugins" | "set_builtin_modules" | "appleid_enable_tpm")=>{},
                                 result=desktop.call(name,&args)=>{
                                     if let Ok(value)=&result {
-                                        if matches!(name,"appleid_refresh"|"appleid_sign_in"|"appleid_submit_2fa"|"mac_import_apply"|"appleid_import_contacts_vcf"|"appleid_sign_out")
+                                        if matches!(name,"appleid_enable_tpm"|"appleid_refresh"|"appleid_sign_in"|"appleid_submit_2fa"|"mac_import_apply"|"appleid_import_contacts_vcf"|"appleid_sign_out")
                                             && value["phase"]!="needs_2fa"{
                                             let pending=value["phase"]=="signing_in";
                                             let reload=!pending && name!="appleid_sign_out" && !(name=="appleid_import_contacts_vcf" && value==0);

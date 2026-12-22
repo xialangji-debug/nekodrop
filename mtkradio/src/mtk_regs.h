@@ -517,6 +517,7 @@ constexpr uint8_t CH_SWITCH_SCAN_BYPASS_DPD = 9;
 /* UNI DEV/BSS/STA TLV tags */
 constexpr uint16_t DEV_INFO_ACTIVE = 0;
 constexpr uint16_t UNI_BSS_INFO_BASIC = 0;
+constexpr uint16_t UNI_BSS_INFO_HE_BASIC = 5;
 constexpr uint16_t UNI_BSS_INFO_QBSS = 15;
 constexpr uint16_t STA_REC_BASIC = 0;
 constexpr uint16_t STA_REC_RA = 1;

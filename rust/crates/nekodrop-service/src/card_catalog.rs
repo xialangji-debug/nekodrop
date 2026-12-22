@@ -470,6 +470,14 @@ pub fn is_be200(profile: &AdapterProfile) -> bool {
             || profile.radio_family.as_deref() == Some("be200"))
 }
 
+/// Both BE201 PCI IDs also ship with AX radios. Use the resolved FM profile.
+pub fn is_be201(profile: &AdapterProfile) -> bool {
+    profile.chip == ChipKind::Iwx
+        && profile.vendor_id == "8086"
+        && matches!(profile.device_id.as_str(), "7740" | "A840")
+        && profile.capabilities == AdapterCapabilities::BE201
+}
+
 /// Whether `profile` is one of the AX201 SoF/HR2 variants (`7AF0` or `7A70` `SUBSYS_00748086`).
 pub fn is_ax201_sof_hr(profile: &AdapterProfile) -> bool {
     *profile == ax201_sof_hr_profile() || *profile == ax201_sof_hr_7a70_profile()

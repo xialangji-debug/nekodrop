@@ -2247,6 +2247,23 @@ patch_once(
     '\tstate->tx_queue_multicast = circular_buf_init(16);\n',
     'owl core.c init bh_watchdog in awdl_init',
 )
+# 16b. Tell the watchdog in how many slots the peer is on our channel, so that it
+#      does not take an idle iPhone for a black hole (bh_watchdog.h, #537).
+patch_once(
+    owl_core_c,
+    'int peer_slots = 0;',
+    '\tif (!bh_watchdog_on_tx(&g_bh_wd, peer->addr.ether_addr_octet, now, peer->last_update,\n'
+    '\t\t\t       (int) peer->last_rssi))\n',
+    '\t/* Our own sequence has the same channel in every slot. */\n'
+    '\tconst struct awdl_channel_state *own = &state->awdl_state.channel;\n'
+    '\tint peer_slots = 0;\n'
+    '\tfor (int i = 0; i < AWDL_CHANSEQ_LENGTH; i++)\n'
+    '\t\tif (awdl_chan_num(peer->sequence[i], own->enc) == awdl_chan_num(own->sequence[i], own->enc))\n'
+    '\t\t\tpeer_slots++;\n'
+    '\tif (!bh_watchdog_on_tx(&g_bh_wd, peer->addr.ether_addr_octet, now, peer->last_update,\n'
+    '\t\t\t       peer_slots, (int) peer->last_rssi))\n',
+    'owl core.c black-hole watchdog gets the slots the peer spends on our channel',
+)
 
 patch_once(
     main_c,

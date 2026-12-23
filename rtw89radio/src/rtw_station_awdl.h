@@ -130,8 +130,9 @@ private:
 class AwdlRateProbe {
 public:
     static constexpr uint16_t kBase = HwRateV1::VhtNss2Mcs0 + awdl::kRateMcs[5];
-    static constexpr uint16_t kFast = HwRateV1::VhtNss2Mcs0 + awdl::kRateMcs[6];
-    static constexpr unsigned kWarmup = 256, kProbes = 16, kCooldown = 2048;
+    static constexpr unsigned kFastStep = 6;
+    static constexpr uint16_t kFast = HwRateV1::VhtNss2Mcs0 + awdl::kRateMcs[kFastStep];
+    static constexpr unsigned kWarmup = 256, kFirst = 4, kProbes = 16, kCooldown = 2048;
     struct Ticket {
         uint64_t epoch = 0;
         AwdlDrain::Slot slot{};
@@ -146,11 +147,12 @@ public:
     void reset() {
         cap_ = 0;
         heard_ = 0;
+        penalty_ = 0;
         restart();
     }
     // A later explicit downgrade is authoritative; an HT-only action is not.
     void advertise(uint8_t cap, uint64_t heard) {
-        if (cap != cap_ || !fresh(heard)) restart();
+        if ((cap >= 8) != (cap_ >= 8) || !fresh(heard)) reset();
         cap_ = cap;
         heard_ = heard;
         stats.cap_peak = (std::max)(stats.cap_peak, unsigned(cap));
@@ -165,9 +167,12 @@ public:
             generation_ = base.generation();
         }
         if (cap_ && !fresh(slot.sent)) reset();
+        // Only four unproven MPDUs, even with 60 free descriptors. Require
+        // all four reports before testing the rest of the 16-frame window.
+        const auto limit = acked_ < kFirst ? kFirst : kProbes;
         const bool try_fast = base.rate() == kBase && cap_ >= 8 &&
             slot.phase == AwdlDrain::Phase::Interior &&
-            (fast_ || (clean_ >= kWarmup && sent_ < kProbes));
+            (fast_ || (clean_ >= kWarmup && sent_ < limit));
         return {epoch_, slot, try_fast ? kFast : base.rate(), size, depth};
     }
 
@@ -185,35 +190,43 @@ public:
         if (ok) {
             (high ? stats.fast_bytes : stats.base_bytes) += t.bytes;
             if (high) ++stats.fast_acked;
-        }
-        else if (high) ++stats.fast_failed;
+        } else if (high) ++stats.fast_failed;
         if (!current || t.epoch != epoch_ || ceiling(now) < 8) return high;
-        if (!ok) {
-            if (high || fast_ || sent_) fallback();
-            else restart(cooldown_);
-            return high;
-        }
         if (t.slot.phase != AwdlDrain::Phase::Interior) return high;
         if (!high) {
             if (fast_ || sent_) return false;
-            if (cooldown_) --cooldown_;
+            if (!ok) restart(cooldown_);
+            else if (cooldown_) --cooldown_;
             else {
                 if (clean_ < kWarmup) ++clean_;
                 reference_.add(t, now);
             }
         } else if (!fast_) {
-            if (++acked_ == kProbes) {
+            if (!ok) {
+                fallback();
+            } else if (++acked_ == kProbes) {
                 fast_ = true;
+                feedback_ = {};
+                feedback_.step = kFastStep;
                 ++epoch_;
                 ++stats.promoted;
             }
         } else {
+            // Use the same Intel window as the base ladder after proving
+            // the rate, but bail out after two consecutive exhausted MPDUs.
+            // An isolated drop must not cost thousands of good frames.
+            feedback_.note(ok, true);
+            if (feedback_.step != kFastStep || feedback_.consec_fail >= 2) {
+                fallback();
+                return true;
+            }
+            if (!ok) return true;
             sample_.add(t, now);
             if (sample_.count == 512) {
                 // Ignore transient stalls. Two full, busy samples at least
                 // 10% worse than the reference are enough to stop forcing 8.
                 if (reference_.count >= 64 && sample_.slower_than(reference_)) ++slow_;
-                else slow_ = 0;
+                else slow_ = penalty_ = 0;
                 sample_ = {};
                 if (slow_ == 2) {
                     ++stats.slower;
@@ -253,13 +266,17 @@ private:
     }
     void fallback() {
         ++stats.backed_off;
-        restart(kCooldown);
+        // Repeatedly rejected trials back off up to 32768 base ACKs. A
+        // healthy service window or a different agreement forgives them.
+        restart(kCooldown << penalty_);
+        if (penalty_ < 4) ++penalty_;
     }
 
     uint64_t epoch_ = 1, generation_ = 0, heard_ = 0;
-    unsigned clean_ = 0, sent_ = 0, acked_ = 0, slow_ = 0, cooldown_ = 0;
+    unsigned clean_ = 0, sent_ = 0, acked_ = 0, slow_ = 0, cooldown_ = 0, penalty_ = 0;
     uint8_t cap_ = 0;
     bool fast_ = false;
+    awdl::RateLadder feedback_{};
     Pace reference_, sample_;
 };
 

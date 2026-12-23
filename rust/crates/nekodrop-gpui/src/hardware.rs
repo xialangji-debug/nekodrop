@@ -23,10 +23,14 @@ mod tests {
         let mut form = Options::default();
         form.stage(&frame, &json!({"highThroughput":true}));
         assert_eq!(form.commands(&frame).unwrap(), [json!({"do":"high-throughput","on":true})]);
+        let commands = form.commands(&frame).unwrap();
+        assert!(super::changes_fixed_he80(&frame, &commands));
+        assert!(!super::changes_fixed_he80(&frame, &[json!({"do":"cards"})]));
         frame["supportedOptions"] = json!([]);
         assert!(form.commands(&frame).is_err());
         frame["effectiveMode"] = json!("on-demand");
         assert_eq!(super::flag_label(&frame, "highThroughput"), "highThroughput");
+        assert!(!super::changes_fixed_he80(&frame, &commands));
     }
     #[test]
     fn width_choices_and_card_change() {
@@ -152,8 +156,14 @@ fn supported(frame: &Value, key: &str) -> bool {
 fn current(frame: &Value, i: usize) -> bool {
     frame[FLAGS[i].0] == true
 }
+fn fixed_session(frame: &Value) -> bool {
+    frame["fixedStation"] == true && frame["effectiveMode"] == "concurrent"
+}
+pub(super) fn changes_fixed_he80(frame: &Value, commands: &[Value]) -> bool {
+    fixed_session(frame) && commands.iter().any(|cmd| cmd["do"] == "high-throughput")
+}
 fn flag_label<'a>(frame: &Value, key: &'a str) -> &'a str {
-    if key == "highThroughput" && frame["fixedStation"] == true && frame["effectiveMode"] == "concurrent" {
+    if key == "highThroughput" && fixed_session(frame) {
         "rtw8922He80"
     } else {
         key

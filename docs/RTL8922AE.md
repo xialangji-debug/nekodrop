@@ -103,10 +103,13 @@ Only on the experimental fixed 80 MHz station, on 44 or 149:
 
 - **Windows → peer.** The normal Intel-style ladder still stops at VHT MCS 7.
   Only aggregate AWDL data can try the shared MCS 8 step. A fresh VHT RX map
-  must allow it on both streams. After 256 clean MCS 7 reports, send at most
-  16 probes before their ACKs return. Keep sending at 7 while waiting.
-  A failure or two slow, busy windows return the overlay to the safe ladder
-  with a cooldown. Performance feedback compares queue service, not file
+  must allow it on both streams. After 256 clean interior MCS 7 reports,
+  try four MPDUs and require all their ACKs before trying another twelve.
+  Keep sending at 7 while waiting. A failed probe immediately backs off.
+  After promotion use the shared Intel window, returning to 7 on two
+  consecutive failures, four in sixteen, or two slow busy windows.
+  Repeated failed trials extend cooldown from 2048 to at most 32768 MCS 7
+  ACKs. Performance feedback compares queue service, not file
   throughput. No new rate for station data, single frames or short replies.
 - **Peer schedule.** Keep the usual pause 6 ms before departure and 2.5 ms
   after return. Only a cluster of at least three retry-limit failures on

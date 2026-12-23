@@ -1006,7 +1006,14 @@ async fn run(
                     Action::Stop => break,
                     Action::Request("hardware_options",args,tx)=>{
                         let result=(||->Reply{
-                            for command in args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))? {
+                            let commands = args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))?;
+                            // The UI knows about pending offers and uploads before
+                            // the service has a new traffic sample. Check the
+                            // entire batch before sending even the first change.
+                            if !tr.finished() && crate::hardware::changes_fixed_he80(&s.wifi, commands) {
+                                return Err(L::t("set.rtw8922He80.busy"));
+                            }
+                            for command in commands {
                                 if command["do"]=="experiment-transfer"{
                                     access.experiment(&d,&s.wifi,command,!tr.finished()).map_err(|_|L::t("mcp.invalid"))?;
                                     continue

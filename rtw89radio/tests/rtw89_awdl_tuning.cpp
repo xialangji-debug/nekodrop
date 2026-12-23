@@ -77,20 +77,20 @@ void rate_probe() {
     }
     Link l;
     CHECK(l.base.rate() == Probe::kBase);
-    for (uint8_t cap : {0, 7}) {
+    for (uint8_t cap : std::array<uint8_t, 2>{0, 7}) {
         l.probe.advertise(cap, l.t);
         l.run(1024, Probe::kBase);
     }
     l.probe.advertise(8, l.t);
     l.run(Probe::kWarmup, Probe::kBase);
-    std::array<Probe::Ticket, Probe::kProbes> burst{};
+    std::array<Probe::Ticket, Probe::kFirst> burst{};
     for (auto& a : burst) { a = l.submit(); CHECK(a.rate == Probe::kFast); }
     // Waiting for reports must NOT fill all 60 descriptors with untested MCS 8.
-    l.run(44, Probe::kBase);
+    l.run(60 - Probe::kFirst, Probe::kBase);
     l.done(burst.back(), false);
     for (unsigned i = 0; i < burst.size() - 1; ++i) l.done(burst[i]);
     CHECK(!l.probe.fast() && l.probe.stats.backed_off == 1);
-    CHECK(l.probe.stats.fast_failed == 1 && l.probe.stats.fast_acked == 15);
+    CHECK(l.probe.stats.fast_failed == 1 && l.probe.stats.fast_acked == 3);
     CHECK(l.base.rate() == Probe::kBase && l.probe.stats.promoted == 0);
     l.run(Probe::kCooldown + Probe::kWarmup, Probe::kBase);
     l.run(Probe::kProbes, Probe::kFast);
@@ -129,6 +129,35 @@ void rate_probe() {
     l.base.reset();
     l.done(old_rate, false, 2000, false);
     CHECK(l.submit().rate == HwRateV1::Ofdm12 && !l.probe.fast());
+}
+
+void rate_loss_patterns() {
+    Link l;
+    l.run(Probe::kWarmup, Probe::kBase);
+    for (unsigned n = 0; n < 6; ++n) {
+        auto a = l.submit();
+        CHECK(a.rate == Probe::kFast);
+        l.done(a, false);
+        l.run((Probe::kCooldown << (std::min)(n, 4u)) + Probe::kWarmup, Probe::kBase);
+    }
+    l.run(Probe::kProbes, Probe::kFast);
+    CHECK(l.probe.fast());
+    for (unsigned i = 0; i < 8; ++i) {
+        l.done(l.submit(), false);
+        l.run(128, Probe::kFast);
+    }
+    l.done(l.submit(Phase::Leaving), false);
+    CHECK(l.probe.fast()); // A baseline edge failure is not a failed MCS 8.
+    l.done(l.submit(), false);
+    l.done(l.submit(), false);
+    CHECK(!l.probe.fast());
+    l.run(Probe::kCooldown + Probe::kWarmup, Probe::kBase);
+    l.run(Probe::kProbes, Probe::kFast);
+    for (unsigned i = 0; i < 4; ++i) {
+        l.run(3, Probe::kFast);
+        l.done(l.submit(), false);
+    }
+    CHECK(!l.probe.fast()); // Four nonconsecutive failures in a window.
 }
 
 void schedule(uint8_t ch) {
@@ -199,6 +228,7 @@ void he80() {
 void test_awdl_tuning() {
     capability_maps();
     rate_probe();
+    rate_loss_patterns();
     schedule(44);
     schedule(149);
     he80();

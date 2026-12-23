@@ -502,6 +502,7 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("set.highThroughput", "高吞吐模式（HE80 / RTL8821CU VHT MCS9）", "High-throughput mode (HE80 / RTL8821CU VHT MCS9)"),
     ("set.rtw8922He80", "HE80 接收（RTL8922AE）", "HE80 reception (RTL8922AE)"),
     ("set.rtw8922He80.short", "80 MHz 并发联网稳定后可用，仅本次生效，MTU 不变。切换会重启 AirDrop，请在没有传输时操作。", "Available on a stable 80 MHz concurrent link. This session only; MTU stays unchanged. Switch between transfers as this restarts AirDrop."),
+    ("set.rtw8922He80.busy", "请等传输结束后再切换 HE80 接收。", "Wait for transfers to finish before switching HE80 reception."),
     ("set.highThroughput.short", "在 5 GHz 80 MHz 下启用 HE80 和 RX A-MSDU、将 awdl0 MTU 提至 1500（AX200+、MT7922、MT7925）；RTL8821CU 在 5 GHz 40 MHz 下改用 VHT1SS MCS9。断流时请关闭。", "Enable Wi-Fi 6 (HE80) capability, RX A-MSDU aggregation on 5 GHz 80 MHz, and raise awdl0 MTU to 1500 (AX200+/MT7922/MT7925); RTL8821CU uses 5 GHz 40 MHz VHT1SS MCS9 instead. Turn off if transfers stall."),
     ("set.dataPlaneAccel", "多连接加速", "Experimental data-plane acceleration (off by default)"),
     ("set.dataPlaneAccel.short", "适合 AX200，单连接速度不变。会增加 CPU 占用和延迟，部分网卡可能断流。切换时 AirDrop 会重启。", "Multi-connection: about 20–45 Mbps when off, 150–190 Mbps when on (about 200 Mbps at 40 connections); single-connection throughput is unchanged. The cost is 10–20 ms jitter and CPU use, and some cards may see link drops; AirDrop restarts for a few seconds after enabling. Intended for AX200; turn it off if anything misbehaves."),

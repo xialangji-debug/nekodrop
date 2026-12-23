@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // No device, network profile, TAP driver or real network is used here.
 #include "rtw_station.h"
+#include "rx_ba_reorder.h"
 #include "wifi_sta.h"
 #include <algorithm>
 #include <iostream>
@@ -99,6 +100,8 @@ struct Lab {
     std::vector<Bytes> sent;
     size_t fail_cmd = 0, fail_port = 0, drains = 0;
     bool idle_ok = true;
+    bool room = true, kick_ok = true;
+    size_t deferred = 0, kicks = 0;
     Result tx_result = Result::Submitted;
     rtw89::Channel channel = *rtw89::make_channel(rtw89::Band::Ghz5,44,0,80);
     RtwStation dev{RtwStation::Io{
@@ -113,14 +116,16 @@ struct Lab {
             return ports.size() != fail_port;
         },
         [this]() { ++drains; return idle_ok; },
-        [this](std::span<const uint8_t> f) {
+        [this](std::span<const uint8_t> f, bool kick) {
             auto info = rtw89::build_tx_mpdu_desc(f,rtw89::HwRateV1::Ofdm6,0,false);
             CHECK(info.has_value());
             RtwStation::select_tx_identity(*info);
             CHECK(info->mac_id == 2 && info->port == 1 && !info->agg_en && !info->no_ack);
             sent.emplace_back(f.begin(), f.end());
+            if (!kick) ++deferred;
             return tx_result;
         },
+        [this] { return room; }, [this] { ++kicks; return kick_ok; },
         [this]() { return channel; }, []() { return awdl_mac; }
     }};
     StaParams p{};
@@ -259,7 +264,7 @@ void separation() {
     for (int i=0; i!=260; ++i) CHECK(d.capture(data(true),-42));
     n = 0;
     d.drain([&](const RxFrame&) { ++n; });
-    CHECK(n == 256);
+    CHECK(n == 256 && d.rx_drops() == 4);
     CHECK(d.capture(data(true),-42));
     d.sta_leave();
     l.connect();
@@ -300,6 +305,7 @@ void wait_rx() {
     CHECK(n == 2);
     for (int i=0; i<128; ++i) CHECK(q.capture(l.dev,true,original,d));
     CHECK(!q.capture(l.dev,true,original,d));
+    CHECK(q.drops() == 1);
     auto down = data(true);
     down.resize(down.size()+4);
     d.pkt_size = static_cast<uint16_t>(down.size());
@@ -348,6 +354,102 @@ void protected_data() {
     CHECK(d.sta_transmit(up.data(),up.size(),{},true) < 0);
     d.sta_leave();
 }
+void receive_burst() {
+    rtw89::AwdlBurst burst;
+    CHECK(!burst.active(100,0,0));
+    CHECK(burst.active(110,0,1)); // TX-only poll is not idle
+    CHECK(burst.active(5109,0,1) && !burst.active(5110,0,1));
+    CHECK(burst.active(5200,1,1) && !burst.active(10200,1,1));
+
+    mtk::RxBaReorder reorder;
+    reorder.set_deliver_late(true);
+    std::vector<unsigned> delivered;
+    const auto emit = [&](const uint8_t* f, size_t n, uint8_t ch, int8_t dbm) {
+        CHECK(n == 1500 && ch == 44 && dbm == -45);
+        delivered.push_back((f[22] | f[23] << 8) >> 4);
+    };
+    auto qos = header(0x88,0,awdl_mac,phone,rtw89::kAwdlBssid);
+    qos.resize(1500);
+    const auto feed = [&](unsigned seq, uint64_t now) {
+        qos[22] = static_cast<uint8_t>(seq << 4);
+        qos[23] = static_cast<uint8_t>(seq >> 4);
+        return reorder.process(qos.data(),qos.size(),44,-45,now,emit);
+    };
+    reorder.on_addba(phone.data(),0,4094,64,1,emit);
+    CHECK(feed(4094,10) && feed(0,20)); // 4095 missing across wrap
+    reorder.flush_expired(40019,emit);
+    CHECK(delivered.size() == 1);
+    reorder.flush_expired(40020,emit);
+    CHECK(feed(4095,40021) && feed(4095,40022) && feed(1,40023));
+    CHECK(delivered == std::vector<unsigned>({4094,0,4095,1}));
+    CHECK(reorder.late() == 1 && reorder.duplicates() == 1 && reorder.timeouts() == 1);
+    reorder.on_delba(phone.data(),0,emit);
+    CHECK(!feed(2,40024));
+
+    // Replay the same 16 synthetic 64-MPDU windows with and without the
+    // concurrent late-delivery policy. One retransmission per window arrives
+    // after the reorder deadline, then arrives again as a duplicate.
+    for (const bool late : {false,true}) {
+        delivered.clear();
+        reorder.set_deliver_late(late);
+        reorder.on_addba(phone.data(),0,0,64,50000,emit);
+        for (unsigned burst_no=0; burst_no<16; ++burst_no) {
+            const unsigned base = burst_no*64;
+            const uint64_t now = 50000 + burst_no*50000;
+            for (unsigned i=1; i<64; ++i) CHECK(feed(base+i,now+i));
+            reorder.flush_expired(now + 41000,emit);
+            CHECK(feed(base,now + 41001) && feed(base,now + 41002));
+        }
+        std::sort(delivered.begin(),delivered.end());
+        CHECK(delivered.size() == (late ? 1024u : 1008u));
+        CHECK(std::adjacent_find(delivered.begin(),delivered.end()) == delivered.end());
+        if (late) {
+            for (unsigned i=0; i<1024; ++i) CHECK(delivered[i] == i);
+        }
+        reorder.on_delba(phone.data(),0,emit);
+    }
+}
+
+void station_window() {
+    using namespace rtw89;
+    StationFlow flow;
+    TxReleaseTracker ring;
+    CHECK(flow.room(ring));
+    for (uint16_t i=0; i<StationFlow::kMaxPending; ++i) flow.submitted(i,false);
+    flow.released(9,true); // AWDL completion cannot open the station window
+    CHECK(!flow.room(ring));
+    for (uint16_t i=0; i<StationFlow::kMaxPending; ++i) flow.released(i,true);
+    CHECK(flow.room(ring));
+    while (auto slot = ring.next_slot()) ring.commit(*slot);
+    CHECK(!flow.room(ring));
+    CHECK(ring.release(0) && !flow.room(ring)); // descriptor still owned by the device
+    CHECK(ring.consume(1) && flow.room(ring));
+
+    auto f = header(8,0x41,ap,self,other);
+    CHECK(!StationFlow::bulk(f));
+    f.resize(1500);
+    CHECK(StationFlow::bulk(f));
+    f[16] |= 1; CHECK(!StationFlow::bulk(f));
+    f[16] &= 0xfe; f[1] = 1; CHECK(!StationFlow::bulk(f));
+    CHECK(flow.rate() == HwRateV1::Ofdm6);
+    for (unsigned i=0; i<64; ++i) {
+        flow.submitted(0,true);
+        flow.released(0,true);
+    }
+    CHECK(flow.rate() == HwRateV1::Ofdm24);
+    flow.submitted(0,true); flow.submitted(1,true);
+    flow.released(1,false); flow.released(0,false);
+    CHECK(flow.rate() == HwRateV1::Ofdm12 && flow.failures() == 2);
+    flow.reset_rate();
+    CHECK(flow.rate() == HwRateV1::Ofdm6);
+    Lab l;
+    l.connect();
+    l.kick_ok = false;
+    l.dev.sta_kick_tx();
+    CHECK(l.dev.fatal() && !l.dev.sta_tx_has_room());
+    l.dev.sta_leave();
+}
+
 void common_station(uint8_t primary, uint8_t center) {
     Lab l;
     tap_rx.clear();
@@ -383,6 +485,25 @@ void common_station(uint8_t primary, uint8_t center) {
     sta.on_ethernet(tx.data(),tx.size());
     CHECK(l.sent.size() == before+1 && (l.sent.back()[1] & 3) == 1);
     CHECK(std::equal(tx.begin()+12,tx.end(),l.sent.back().end()-(tx.size()-12)));
+    // Keep an entire burst in the shared host queue while ACH0 is full.
+    // No descriptor, sequence or encryption work until there is room.
+    const auto sent = l.sent.size(), kicks = l.kicks;
+    l.room = false;
+    sta.begin_tx_batch();
+    for (unsigned i=0; i<8; ++i) {
+        auto packet = tx;
+        packet.back() = static_cast<uint8_t>(i);
+        sta.on_ethernet(packet.data(),packet.size());
+    }
+    CHECK(!sta.flush_tx() && sta.tx_wait_queued() == 8 && l.sent.size() == sent);
+    l.room = true;
+    CHECK(sta.flush_tx() && sta.tx_wait_queued() == 0);
+    CHECK(l.sent.size() == sent+8 && l.deferred == 8 && l.kicks == kicks+1);
+    for (size_t i=0; i<8; ++i) CHECK(l.sent[sent+i].back() == i);
+    sta.begin_tx_batch();
+    for (unsigned i=0; i<8; ++i) sta.on_ethernet(tx.data(),tx.size());
+    sta.flush_tx();
+    CHECK(l.deferred == 16 && l.kicks == kicks+2 && l.sent.size() == sent+16);
     // Service "rejoin" uses the shared station's five-second retry, not
     // another radio start. Do not reuse a beacon, association or TAP state.
     sta.rejoin("gateway not responding");
@@ -419,9 +540,13 @@ int main() {
         separation(); std::cout << "PASS RX separation, queue bound, rejoin and TX failures\n";
         wait_rx(); std::cout << "PASS firmware wait mixed RX, deferred ownership, bounds and discard\n";
         protected_data(); std::cout << "PASS shared CCMP data, integrity and duplicate rejection\n";
+        receive_burst(); std::cout << "PASS bounded AWDL polling and once-only late RX across sequence wrap\n";
+        std::cout << "PASS synthetic RX, 16 delayed frames: 1008 vs 1024 unique of 1024\n";
+        station_window(); std::cout << "PASS shared ring pressure, rate feedback isolation and failed kick\n";
         common_station(44,42);
         common_station(149,155);
         std::cout << "PASS shared WifiStation, simulated AP (44/149) and in-memory TAP\n";
+        std::cout << "PASS busy-ring FIFO and two batches of eight with one kick each (44/149)\n";
         std::cout << "PASS same-channel rejoin, TAP down/up and two-way data after rejoin (44/149)\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

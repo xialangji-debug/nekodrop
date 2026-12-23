@@ -817,6 +817,9 @@ bool Rtw8922a::release_tx_rpp(const rtw89::RppInfo& rpp) {
     if (!ring_index) return false;
     auto& ring = tx_[*ring_index];
     if (!ring.releases.release(rpp.seq)) return false;
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (*ring_index == 0) ring.station.released(rpp.seq, rpp.tx_status == 0);
+#endif
     const auto bulk = ring.bulk[rpp.seq];
 
     ++tx_stats_.released;
@@ -1597,6 +1600,10 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
                      info->data_rate < rtw89::HwRateV1::HeNss1Mcs0;
     ring.bulk[slot] = bulk ? TxRing::BulkTx{bulk_rate_.generation(), vht, aggregate, amsdu} : TxRing::BulkTx{};
     ring.releases.commit(slot);
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (rate_policy == TxRatePolicy::Station && data_ring)
+        ring.station.submitted(slot, rtw89::StationFlow::bulk(frame));
+#endif
     if (!deferred_data && !publish_tx_ring(ring, error)) {
         return TxResult::Failed;
     }
@@ -1962,12 +1969,20 @@ RtwStation::RtwStation(Rtw8922a& d) : RtwStation(Io{
         // RegisterUpdate here contains positioned bits; update32 shifts its input.
         return update32(d.proxy_, r.address, r.mask, r.value >> std::countr_zero(r.mask));
     },
-    [&d] { std::string err; return d.wait_for_tx_idle("STA release", err); },
-    [&d](std::span<const uint8_t> frame) {
+    [&d] {
         std::string err;
-        return d.transmit(frame, rtw89::HwRateV1::Ofdm6, 0, false, err, 0, 0,
-                          Rtw8922a::TxPublish::Immediate, Rtw8922a::TxRatePolicy::Station);
+        d.tx_[0].station.reset_rate();
+        return d.wait_for_tx_idle("STA release", err);
     },
+    [&d](std::span<const uint8_t> frame, bool kick) {
+        std::string err;
+        const auto rate = rtw89::StationFlow::bulk(frame) ? d.station_flow().rate() : rtw89::HwRateV1::Ofdm6;
+        return d.transmit(frame, rate, 0, false, err, 0, 0,
+                          kick ? Rtw8922a::TxPublish::Immediate : Rtw8922a::TxPublish::BatchData,
+                          Rtw8922a::TxRatePolicy::Station);
+    },
+    [&d] { return d.station_flow().room(d.tx_[0].releases); },
+    [&d] { std::string err; return d.flush_tx(err); },
     [&d] { return d.current_channel(); }, [&d] { return d.mac_address(); }
 }) {}
 #endif

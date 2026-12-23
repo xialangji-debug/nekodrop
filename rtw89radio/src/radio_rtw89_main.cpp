@@ -294,7 +294,9 @@ int main(int argc, char** argv) {
         sta_cfg.max_width = width;
         sta_cfg.he = false;
         sta_cfg.block_ack = false;
-        sta_cfg.tap_writers = 0;
+        // Use the shared, bounded single FIFO writer. The radio loop also
+        // serves AWDL; a slow Windows WriteFile must not delay its Block Acks.
+        sta_cfg.tap_writers = 1;
     }
 #endif
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
@@ -464,6 +466,12 @@ int main(int argc, char** argv) {
     bool failed = false;
     std::optional<rtw89::AwdlBaTx> ba;
     mtk::RxBaReorder rx_reorder;
+#ifdef RTW89_EXPERIMENTAL_STA
+    rx_reorder.set_deliver_late(sta != nullptr);
+    rtw89::AwdlBurst burst;
+    std::vector<uint8_t> tap_frame;
+    uint64_t tx_busy = 0, tx_overflow = 0, tx_peak = 0;
+#endif
     std::array<RxBaSession, 8> rx_ba_sessions{};
     std::deque<PendingRxBaAction> rx_ba_actions;
     uint16_t rx_ba_mgmt_seq = 0;
@@ -521,6 +529,9 @@ int main(int argc, char** argv) {
         for (auto& c : local_q) {
             if (c.type == RADIO_LINK_TX) {
                 if (tx_q.size() < kMaxQueuedTx) tx_q.push_back(std::move(c));
+#ifdef RTW89_EXPERIMENTAL_STA
+                else ++tx_overflow;
+#endif
             } else if (c.type == RADIO_LINK_SET_CHANNEL && c.payload.size() == 1) {
                 const int next_ch = c.payload[0];
                 // A zero AWDL schedule entry is idle, so stay on the current channel.
@@ -608,6 +619,9 @@ int main(int argc, char** argv) {
 
         const uint64_t now = now_us();
         const auto tuned = device.current_channel();
+#ifdef RTW89_EXPERIMENTAL_STA
+        tx_peak = (std::max)(tx_peak, static_cast<uint64_t>(tx_q.size()));
+#endif
         if (ba) {
             const auto& stats = device.tx_stats();
             ba->note_frame_count(now, ba_payload_frames);
@@ -715,7 +729,12 @@ int main(int argc, char** argv) {
                                                   qos ? Rtw8922a::TxRatePolicy::AggregateBulk :
                                                         Rtw8922a::TxRatePolicy::AdaptiveBulk);
                 if (qos) ba->confirm_qos_submission(sent == Rtw8922a::TxResult::Submitted, now);
-                if (sent == Rtw8922a::TxResult::Busy) break;
+                if (sent == Rtw8922a::TxResult::Busy) {
+#ifdef RTW89_EXPERIMENTAL_STA
+                    ++tx_busy;
+#endif
+                    break; // Retain both MSDUs and poll for TX completions.
+                }
                 if (qos && sent == Rtw8922a::TxResult::InvalidFrame) {
                     log_line("TX Block Ack frame rejected, returning to single frames: " + err);
                     ba->request_delba(now, true);
@@ -968,41 +987,6 @@ int main(int argc, char** argv) {
             failed = true;
             break;
         }
-#ifdef RTW89_EXPERIMENTAL_STA
-        if (sta) {
-            if (g_rejoin.exchange(false)) sta->rejoin("gateway not responding");
-            const uint64_t t = now_us();
-            sta->tick(t);
-            adapter.drain([&](const RxFrame& rx) { if (sta->owns(rx)) sta->on_frame(rx); });
-            if (published != sta->state()) {
-                published = sta->state();
-                if (!sta->unsupported().empty()) log_line("event: wifi-unsupported " + sta->unsupported());
-                log_line(std::string("event: wifi ") + sta->state_name());
-            }
-            if (published == WifiStation::State::Running) join_since = t;
-            if (adapter.fatal() || !sta->unsupported().empty() || t - join_since > 15000000) {
-                log_line("station: aborting failed or timed-out session");
-                failed = true;
-                break;
-            }
-            std::vector<uint8_t> frame;
-            while (sta->take_addba(frame)) {
-                if (frame.size() >= 2) adapter.sta_transmit(frame.data(), frame.size(), {}, (frame[1] & 0x40) != 0);
-            }
-            // TAP read(0) leaves the overlapped read pending. Bound the work
-            // here instead of a second queue or a thread that outlives stop().
-            for (unsigned i = 0; i < 32 && published == WifiStation::State::Running; ++i) {
-                if (!sta->tap().read(frame, 0)) {
-                    log_line("station: TAP read failed");
-                    failed = true;
-                    break;
-                }
-                if (frame.empty()) break;
-                sta->on_ethernet(frame.data(), frame.size());
-            }
-            if (failed || adapter.fatal()) { failed = true; break; }
-        }
-#endif
         if (rx_block_ack) {
             const auto emit_reordered = [&](const uint8_t* d, size_t n, uint8_t ch, int8_t dbm) {
                 if (client_address_set)
@@ -1113,6 +1097,45 @@ int main(int argc, char** argv) {
             std::lock_guard lk(pipe_mu);
             if (hello_sent && session == pipe_session) pipe.send_raw(rx_batch);
         }
+        // Publish AWDL RX and ADDBA responses before doing TAP or station work.
+#ifdef RTW89_EXPERIMENTAL_STA
+        if (sta) {
+            if (g_rejoin.exchange(false)) sta->rejoin("gateway not responding");
+            const uint64_t t = now_us();
+            sta->tick(t);
+            adapter.drain([&](const RxFrame& rx) { if (sta->owns(rx)) sta->on_frame(rx); });
+            if (published != sta->state()) {
+                published = sta->state();
+                if (!sta->unsupported().empty()) log_line("event: wifi-unsupported " + sta->unsupported());
+                log_line(std::string("event: wifi ") + sta->state_name());
+            }
+            if (published == WifiStation::State::Running) join_since = t;
+            if (adapter.fatal() || !sta->unsupported().empty() || t - join_since > 15000000) {
+                log_line("station: aborting failed or timed-out session");
+                failed = true;
+                break;
+            }
+            while (sta->take_addba(tap_frame)) {
+                if (tap_frame.size() >= 2)
+                    adapter.sta_transmit(tap_frame.data(), tap_frame.size(), {}, (tap_frame[1] & 0x40) != 0);
+            }
+            // As in iwxradio: one doorbell per drain. Leave unread packets in
+            // TAP when ACH0 is busy; do not number and discard frames in a loop.
+            sta->begin_tx_batch();
+            for (unsigned i = 0; i < rtw89::StationFlow::kMaxPending &&
+                    published == WifiStation::State::Running && adapter.sta_tx_has_room(); ++i) {
+                if (!sta->tap().read(tap_frame, 0)) {
+                    log_line("station: TAP read failed");
+                    failed = true;
+                    break;
+                }
+                if (tap_frame.empty()) break;
+                sta->on_ethernet(tap_frame.data(), tap_frame.size());
+            }
+            sta->flush_tx();
+            if (failed || adapter.fatal()) { failed = true; break; }
+        }
+#endif
 
         const auto tp = std::chrono::steady_clock::now();
         if (tp - last_report >= std::chrono::seconds(5)) {
@@ -1173,10 +1196,33 @@ int main(int argc, char** argv) {
                             rtw89::format_rx_rate(rx_ba_last_rate).c_str());
                 last_rx_ba_report = rx_ba_frames;
             }
+#ifdef RTW89_EXPERIMENTAL_STA
+            if (sta) {
+                const auto tap = sta->tap().write_stats();
+                // Numeric counters only. Do not copy frame contents or AP/peer identifiers.
+                std::printf("rtw8922-flow: rx_data=%llu rx_ba=%llu reordered=%llu gaps=%llu "
+                            "late=%llu duplicates=%llu deferred_drop=%llu tx_data=%llu ampdu=%llu "
+                            "acked=%llu amsdu=%llu retry_fail=%llu rate_down=%llu tx_busy=%llu "
+                            "tx_peak=%llu tx_drop=%llu sta_rx_drop=%llu sta_tx_drop=%llu "
+                            "tap_peak=%llu tap_drop=%llu tap_fail=%llu sta_rate=%u sta_fail=%llu\n",
+                            rx_awdl_to_us, rx_ba_frames, rx_reorder.reordered(), rx_reorder.timeouts(),
+                            rx_reorder.late(), rx_reorder.duplicates(), deferred.drops(), tx_data_sent,
+                            st.ampdu_submitted, st.ampdu_acked, st.amsdu_submitted, st.bulk_retry_fail,
+                            st.bulk_rate_fallbacks, tx_busy, tx_peak, tx_overflow, adapter.rx_drops(),
+                            sta->tx_wait_dropped(), tap.queued_max, tap.drops, tap.failed,
+                            static_cast<unsigned>(device.station_flow().rate()), device.station_flow().failures());
+            }
+#endif
             std::fflush(stdout);
             last_report = tp;
         }
 
+#ifdef RTW89_EXPERIMENTAL_STA
+        if (sta && burst.active(now_us(), rx_awdl_to_us, tx_data_sent)) {
+            if (!got) SwitchToThread();
+            continue;
+        }
+#endif
         if (got == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }

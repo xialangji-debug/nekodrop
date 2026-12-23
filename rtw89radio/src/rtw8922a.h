@@ -7,6 +7,9 @@
 #include "rtw89_gain.h"
 #include "rtw89_mac_phy.h"
 #include "rtw89_rx.h"
+#ifdef RTW89_EXPERIMENTAL_STA
+#include "rtw_station_flow.h"
+#endif
 #include "dma.h"
 
 #include <array>
@@ -113,6 +116,7 @@ public:
     };
 #ifdef RTW89_EXPERIMENTAL_STA
     void set_station_rx(RawRxHandler handler) { station_rx_ = std::move(handler); }
+    const rtw89::StationFlow& station_flow() const { return tx_[0].station; }
 #endif
     explicit Rtw8922a(Logger logger);
     ~Rtw8922a();
@@ -190,6 +194,9 @@ private:
         rtw89::TxReleaseTracker releases;
         std::array<bool, ring_size> no_ack{};
         std::array<BulkTx, ring_size> bulk{};
+#ifdef RTW89_EXPERIMENTAL_STA
+        rtw89::StationFlow station;
+#endif
     };
     struct PeerRates {
         rtw89::MacAddress address{};

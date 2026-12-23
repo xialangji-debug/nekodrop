@@ -147,7 +147,11 @@ bool RtwStation::sta_set_key(bool group, unsigned index, const uint8_t key[16]) 
     return group ? gtk_[index].set(key) : ptk_.set(key);
 }
 
-int RtwStation::sta_transmit(const uint8_t* data, size_t len, const TxRate&, bool encrypt) {
+int RtwStation::sta_transmit(const uint8_t* data, size_t len, const TxRate& rate, bool encrypt) {
+    return sta_transmit_batched(data, len, rate, encrypt, true);
+}
+
+int RtwStation::sta_transmit_batched(const uint8_t* data, size_t len, const TxRate&, bool encrypt, bool kick) {
     if (!active_ || fatal_ || !data || len < 24 || len > 2400 || !tuned(params_, linked_) ||
         mac(data + 4) != mac(params_.bssid) || mac(data + 10) != mac(params_.addr)) return -1;
     const bool is_data = (data[0] & 0x0c) == 8;
@@ -163,7 +167,7 @@ int RtwStation::sta_transmit(const uint8_t* data, size_t len, const TxRate&, boo
         if (!ptk_.seal(f.data(), f.size(), ++tx_pn_, 0, sealed)) return -1;
         f.swap(sealed);
     } else if (f[1] & 0x40) return -1;
-    const auto result = io_.transmit(f);
+    const auto result = io_.transmit(f, kick);
     if (result == Rtw8922a::TxResult::Failed) fatal_ = true;
     return result == Rtw8922a::TxResult::Submitted ? 0 : -1;
 }
@@ -178,9 +182,10 @@ bool RtwStation::capture(std::span<const uint8_t> f, int8_t dbm) {
     // Never give infrastructure traffic, including unrelated unicast and
     // reflected ToDS frames, to the AWDL client.
     if (!from_ap) return ours || (data && (f[1] & 3)) || mac(f.data() + 16) == mac(params_.bssid);
-    if (!active_ || fatal_ || (!ours && !(f[4] & 1)) || f.size() > 4096 || pending_.size() >= 256) return true;
+    if (!active_ || fatal_ || (!ours && !(f[4] & 1)) || f.size() > 4096) return true;
     if (data ? ((f[1] & 3) != 2) : ((f[0] & 0x0c) || (f[1] & 3) || mac(f.data() + 16) != mac(params_.bssid)))
         return true;
+    if (pending_.size() >= 256) { ++rx_drops_; return true; }
     pending_.push_back({{f.begin(), f.end()}, dbm});
     return true;
 }
@@ -221,7 +226,8 @@ bool DeferredAwdl::capture(RtwStation& sta, bool ready, std::span<const uint8_t>
     const int dbm = desc.rssi > 1 && (desc.rssi >> 2) <= 110
         ? static_cast<int>(desc.rssi >> 2) - 110 : -127;
     if (sta.capture(rtw89::radiotap::strip_fcs(raw, true), static_cast<int8_t>(dbm)) ||
-        !ready || raw.size() > 8192 || pending_.size() >= 128) return false;
+        !ready || raw.size() > 8192) return false;
+    if (pending_.size() >= 128) { ++drops_; return false; }
     pending_.push_back({desc, {raw.begin(), raw.end()}});
     return true;
 }

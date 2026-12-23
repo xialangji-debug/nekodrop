@@ -42,6 +42,9 @@ fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
     if !demo && (wifi.is_null() || wifi["radio"] == "service_stopped") {
         return L::t("status.noService");
     }
+    if let Some(key) = network::station_notice(wifi) {
+        return L::t(key);
+    }
     if wifi["mode"] == "off" {
         return L::t("pill.off");
     }
@@ -159,7 +162,7 @@ impl Ui {
             .as_str()
             .unwrap_or(if self.demo { "concurrent" } else { "off" });
         for (i, (key, label)) in [
-            ("concurrent", L::t("mode.concurrent")),
+            ("concurrent", L::t(network::concurrent_key(wifi))),
             ("ondemand", L::t("mode.ondemand")),
             ("off", L::t("mode.off")),
         ]
@@ -266,6 +269,10 @@ mod tests {
         frame["modeChanging"] = json!(true);
         assert_eq!(channel_tip(&frame, false), "正在切换…");
         assert_eq!(channel_tip(&json!(null), false), "服务未运行");
+        let wait = json!({"fixedStation":true,"stationRestorePending":true,"mode":"off","radio":"off"});
+        assert_eq!(channel_tip(&wait, false), L::t("mode.rtw8922.wait"));
+        let retry = json!({"fixedStation":true,"mode":"concurrent","radio":"error"});
+        assert_eq!(channel_tip(&retry, false), L::t("mode.rtw8922.retry"));
     }
 
     #[test]

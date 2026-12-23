@@ -7,6 +7,25 @@ const MODES: [&str; 3] = ["concurrent", "ondemand", "off"];
 const ACCEPT: [&str; 3] = ["off", "contacts", "everyone"];
 const IDLE: [u64; 4] = [15, 30, 60, 90];
 
+// The paired service advertises this only for its opt-in PCI 10EC:8922
+// profile. Never infer station support from a friendly name or device ID.
+pub(super) fn concurrent_key(frame: &Value) -> &'static str {
+    if frame["fixedStation"] == true { "mode.rtw8922" } else { "mode.concurrent" }
+}
+
+pub(super) fn station_notice(frame: &Value) -> Option<&'static str> {
+    if frame["fixedStation"] != true {
+        return None;
+    }
+    if frame["stationRestorePending"] == true {
+        Some("mode.rtw8922.wait")
+    } else if frame["mode"] == "concurrent" && frame["radio"] == "error" {
+        Some("mode.rtw8922.retry")
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Preferences {
     mode: Option<usize>,
@@ -38,7 +57,11 @@ impl Preferences {
     pub fn collect(&self, s: &live::Snapshot, patch: &mut Value, out: &mut Vec<Value>) {
         let frame = &s.wifi;
         if let Some(i) = self.mode {
-            if frame["mode"] != MODES[i] {
+            // Explicitly re-selecting Concurrent retries a rejected preflight.
+            // Off must cancel a pending resume even while Windows owns Wi-Fi.
+            let repeat = matches!((MODES[i], station_notice(frame)),
+                ("concurrent", Some("mode.rtw8922.retry")) | ("off", Some("mode.rtw8922.wait")));
+            if frame["mode"] != MODES[i] || repeat {
                 out.push(json!({"do":"mode","mode":MODES[i]}))
             }
         }
@@ -132,10 +155,20 @@ impl Ui {
         let mut d = div().relative().w_full();
         let mut modes = forms::Group::new().title(L::t("set.network"));
         for (i, mode) in MODES.into_iter().enumerate() {
-            let key = format!("mode.{mode}");
+            let key = if mode == "concurrent" {
+                concurrent_key(frame).to_owned()
+            } else {
+                format!("mode.{mode}")
+            };
+            let mut hint = L::t(&format!("{key}.hint"));
+            if mode == "concurrent" {
+                if let Some(status) = station_notice(frame) {
+                    hint = format!("{} · {hint}", L::t(status));
+                }
+            }
             modes.choice(
                 L::t(&key),
-                L::t(&format!("{key}.hint")),
+                hint,
                 i == selected,
                 false,
                 83100 + i,
@@ -415,6 +448,31 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::{Preferences, json};
+    #[test]
+    fn fixed_mode_uses_service_capability_and_only_retries_on_explicit_selection() {
+        let mut s = crate::live::Snapshot::default();
+        s.wifi = json!({"hardwareId":"PCI\\VEN_10EC&DEV_8922","mode":"concurrent","radio":"error"});
+        assert_eq!(super::concurrent_key(&s.wifi), "mode.concurrent");
+        assert_eq!(super::station_notice(&s.wifi), None);
+        s.wifi["fixedStation"] = json!(true);
+        assert_eq!(super::concurrent_key(&s.wifi), "mode.rtw8922");
+        assert_eq!(super::station_notice(&s.wifi), Some("mode.rtw8922.retry"));
+        let mut patch = json!({});
+        let mut cmds = vec![];
+        let mut n = Preferences::default();
+        n.collect(&s, &mut patch, &mut cmds);
+        assert!(cmds.is_empty());
+        n.mode = Some(0);
+        n.collect(&s, &mut patch, &mut cmds);
+        assert_eq!(cmds, vec![json!({"do":"mode","mode":"concurrent"})]);
+        s.wifi = json!({"fixedStation":true,"mode":"off","stationRestorePending":true});
+        n.mode = Some(2);
+        cmds.clear();
+        n.collect(&s, &mut patch, &mut cmds);
+        assert_eq!(cmds, vec![json!({"do":"mode","mode":"off"})]);
+        assert_eq!(patch, json!({}));
+    }
+
     #[test]
     fn saves_explicit_edits_only() {
         let mut s = crate::live::Snapshot::default();

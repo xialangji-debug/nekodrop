@@ -10,10 +10,12 @@
 
 ### 中文
 - RTL8922AE（`10EC:8922`）新增同信道 Wi-Fi 与 AirDrop 并发实验构建。常规构建及 RTL8922AE-VS 保持按需接管。
+- 实验版可直接从托盘或网络设置选择并发。优先处理 AirDrop 收包，批量提交上网数据；已确认连通的信道 44 会话在唤醒后先交还 Windows，仅在原接入点尝试恢复一次。未重新测定真机速度。
 - **首页底部边距**：窗口较矮、需要滚动时，首页内容不再在窗口底边上方被切断，会一直延伸到底边。
 
 ### English
 - Optional experimental RTL8922AE (`10EC:8922`) same-channel Wi-Fi and AirDrop build. Standard builds and RTL8922AE-VS remain On-Demand.
+- Select the experiment in the tray or network settings. Prioritize AirDrop RX, batch station TX and try once to resume a confirmed channel 44 session on the same AP after returning Wi-Fi to Windows. No new hardware throughput claims.
 - **Home page bottom gap:** when the window is short enough to scroll, the home page now runs to the bottom edge instead of being cut off just above it.
 
 ## v3.6.1 (Preview / 预览版)

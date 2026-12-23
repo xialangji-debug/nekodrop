@@ -16,14 +16,31 @@ experimental engine and radio together. This is not a signed release.
 1. Keep the vendor driver and [recovery instructions](SUPPORT.md) nearby. Connect Windows
    to a visible WPA2-Personal network on 5 GHz channel 44. A free dedicated station TAP
    is required. Switching the driver briefly interrupts connectivity.
-2. Explicitly select Concurrent. On automatic channel selection, the service follows the
+2. In the native tray menu or Settings → Wi-Fi and AirDrop, select **Wi-Fi + AirDrop
+   (experimental)**. No external launcher is needed with the paired installer. The
+   label comes from the running service, not a card-name guess. If preflight rejects
+   the connection, correct it in Windows and explicitly select the mode again.
+   On automatic channel selection, the service follows the
    current Windows AP on 44 for this session. A manual pin must match the AP. Channel 149
    requires an explicit matching pin and has **only been tested offline**. No off-channel
    scans, roaming, 2.4/6 GHz station, WPA3 or HE station mode.
 3. Windows sees the TAP as Ethernet. The physical uplink is the same wireless adapter as
-   AWDL. Select Off to return it to Windows before switching networks. After a detected
-   sleep/resume the experimental station gives the adapter back instead of replaying a
-   stale connection. Select Concurrent again after Windows reconnects.
+   AWDL. Select Off to return it to Windows before switching networks. The normal
+   service startup still does **not** opt in, even with a legacy Concurrent setting.
+
+### Sleep and mode changes
+
+When switching out of an active On-Demand session, wait for Windows to restore Wi-Fi
+before reading the native link. On wake, **always** return the card first. A healthy
+channel 44 session (working gateway and attached AWDL, no pending repair) can resume
+once, within 60 seconds. Only the same PCI instance, SSID, BSSID, channel, security
+and dedicated TAP qualify. Windows can assign a different interface GUID. The service
+requires a usable native IPv4 address and gateway on that interface, checks the live
+profile again and rechecks the AP after backup. No key is kept in the resume plan.
+Off, client quit, a different network, a busy TAP or a timeout cancels recovery.
+BLE cannot start a takeover during the wait. The resumed session needs a **new**
+gateway response and AWDL attachment within 60 seconds or it gives the card back.
+Channel 149, an unconfirmed session and an interrupted repair stay with Windows.
 
 Four consecutive misses from a previously responsive gateway with a route trigger
 one same-AP rejoin through the shared station code. This can briefly interrupt Wi-Fi.
@@ -33,9 +50,28 @@ pipe attachment within 15 seconds. Neither path retries the whole radio. A repea
 failure, timeout or radio exit returns the card to Windows. Gateway reachability is
 not proof of Internet access.
 
+### Data path and verification
+
+With a station active, publish AWDL RX and handle Block Ack before doing TAP work.
+Use the shared single FIFO TAP writer, MediaTek's once-only late delivery for skipped
+RX sequence numbers, and a 5 ms yield window after AWDL data progress. Ambient
+traffic cannot renew it. AWDL keeps the negotiated Block Ack window (up to 60
+in flight), peer capability checks, A-MSDU pairing and report-driven rate ladder.
+The separate infrastructure station uses the shared Intel-style TX batch and
+backpressure hooks, with at most eight station data reports outstanding. Only large
+protected unicast station data can step from 6 to 12 to 24 Mb/s on clean reports.
+The station does not negotiate its own Block Ack or enable HE.
+
 Use `dev.ps1 status` on a single-run service log locally. The `rtw8922_sta` field
 lists only known event tags; `handback` means that return was requested, not that
-Windows has reconnected. Verify normal routing separately. Do not publish raw logs.
+Windows has reconnected. `resume-confirmed` means gateway + AWDL attachment, not
+Internet access or a file transfer. `rtw8922_flow` is the last complete numeric
+sample from the current launch (cumulative every 5 s). Compare deltas for RX BA,
+reordering timeouts (`gaps`), late frames, A-MPDU submission/ACK, retries, queue
+pressure and drops. Peaks are high-water marks; `sta_rate` is an OFDM hardware
+rate code. These are **not** MB/s. Verify ordinary routing and time a large file
+twice each way with the same phone, AP, channel, width and mode. Check hashes,
+then sleep/wake and repeat. Do not publish raw logs.
 The manual CI build also exposes an `rtw8922-staged-*` inspection artifact: compare
 its hashes with the installer job. It is not an installer or a drop-in update.
 

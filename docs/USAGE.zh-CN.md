@@ -89,7 +89,7 @@ nekodrop 启动一分钟后检查 GitHub 新版本，之后每 6 小时检查一
 | **按需接管网卡** | Windows 原厂驱动满速上网 | 附近 iPhone 打开 AirDrop 或你发送文件时才临时接管网卡，传完自动归还（传输期间该卡断网） |
 | **关闭 / 暂停 AirDrop** | MT7925 已通过 nekodrop 联网时保留当前连接；其他情况由 Windows 管理 Wi-Fi | 关闭 |
 
-> 部分网卡（如 Realtek 系列、USB 网卡、Intel BE200、MT7921/MT7927）仅支持「按需接管」，具体支持列表见 [网卡兼容性](COMPATIBILITY.zh-CN.md)。
+> 部分网卡（如 Realtek 系列、USB 网卡、MT7921/MT7927）仅支持「按需接管」，具体支持列表见 [网卡兼容性](COMPATIBILITY.zh-CN.md)。
 
 ### 支持的 Wi-Fi 加密（并发模式）
 

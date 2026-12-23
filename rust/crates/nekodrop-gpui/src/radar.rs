@@ -222,6 +222,18 @@ fn main_section_offsets(
     }
     (nearby_y, files_y, recent_top, y)
 }
+// Leave the 12 px side margin under the last section. The recent list already
+// ends with it: each 44 px row has a 56 px stride.
+fn main_content_height(sections: [skin::MainSection; 3], end: f32) -> f32 {
+    end + if sections[2] == skin::MainSection::Recent { 0. } else { 12. }
+}
+#[::core::prelude::v1::test]
+fn main_content_keeps_one_margin_below_the_last_section() {
+    use skin::MainSection::*;
+    assert_eq!(main_content_height([Nearby, Files, Recent], 682.), 682.);
+    assert_eq!(main_content_height([Recent, Nearby, Files], 682.), 694.);
+    assert_eq!(main_content_height([Files, Recent, Nearby], 682.), 694.);
+}
 #[::core::prelude::v1::test]
 fn compact_lists_fit_whole_rows_and_keep_the_first_history_action_visible(){
     assert_eq!(stage_height(1,4),276.);
@@ -1026,7 +1038,9 @@ impl Ui {
         let (nearby_y, files_y, recent_top, full) = if send {
             (0., nearby_h + 12., nearby_h + 12. + files_h + 12., 499.)
         } else {
-            main_section_offsets(layout.sections, nearby_h, files_h, recent_h, layout.section_gap())
+            let (nearby_y, files_y, recent_top, end) =
+                main_section_offsets(layout.sections, nearby_h, files_h, recent_h, layout.section_gap());
+            (nearby_y, files_y, recent_top, main_content_height(layout.sections, end))
         };
         let rows_y = recent_top + 44.;
         let stage=if tiles {at(side,stage_top,width-2.*side,h).overflow_hidden()}
@@ -1255,7 +1269,11 @@ impl Ui {
             let shift=(tab_w*self.tab as f32-x)*0.12;
             body = body.child(self.row(r, i, rows_y+56.*i as f32, width - 2.*side, false, cx).left(px(side+shift)))
         }
-        let viewport = (height - bottom_inset - top - 10.).max(1.);
+        // Run to the window edge so rows scroll out under it. The space below
+        // the last section belongs to the content (see main_content_height).
+        let viewport = (height - bottom_inset - top).max(1.);
+        // Keep the thumb clear of the rounded window corner.
+        let track = (viewport - 10.).max(1.);
         root.child(
             at(0., top, width, viewport)
                 .id("scroll")
@@ -1264,8 +1282,8 @@ impl Ui {
                 .child(body.on_scroll_wheel(cx.listener(Self::wheel))),
         )
         .when(viewport < full, |root| {
-            root.child(self.scrollbar(width - 6.5, 5., top, viewport,
-                (viewport * viewport / full).max(28.).min(viewport), cx))
+            root.child(self.scrollbar(width - 6.5, 5., top, track,
+                (track * viewport / full).max(28.).min(track), cx))
         })
     }
 }

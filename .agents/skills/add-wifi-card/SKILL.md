@@ -18,6 +18,15 @@ A card is adapted in stages. Each stage has its own exit check, and a card can s
 | 5 | Concurrent mode | Wi-Fi and AirDrop at the same time, fallback works |
 | 6 | Lifecycle hardening | Sleep, scan, stop and hand-back all leave the card usable |
 
+## Start here / 从这里开始
+
+先用完整硬件 ID 只读评估，不要先装驱动。没有卡也可以给出离线计划；有卡但不会编译也可以提交测试结果。不要把同厂商、同型号或同一个 DEV 当成固件兼容的证据。
+
+* In a checkout run `.\dev.ps1 doctor`, then `.\dev.ps1 card` for local devices or `.\dev.ps1 card 'PCI\VEN_8086&DEV_4D40&SUBSYS_00948086'` for a supplied ID. Never substitute this example for the owner's ID. Keep USB MI, PCI SUBSYS and revision; don't publish instance serials.
+* In MCP use diagnose, card_identify for this PC or card_assess for a supplied ID, then card_plan. If not installed, use the checkout; no installation is needed for assessment. Check the checkout revision against the installed version.
+* Return: exact ID, listed / LAN only / candidate / unknown, evidence, remaining unknowns, nearest example, next offline check. L1 verified alias, L2 board variant, L3 chip in a known family, L4 new transport or firmware API, L5 independent backend; use research when evidence is missing. A candidate is never a working profile.
+* Choose the contribution: report only, test a build, implement, or continue a handoff. See [lab and examples](../../../docs/CARD-LAB.md). Don't require a PR from a tester.
+
 ## 1. Identify the hardware
 
 * Start with the full hardware ID from **Device Manager → Network adapters → card properties → Details → Hardware Ids**. For PCI, keep `VEN`, `DEV`, `SUBSYS`, and `REV` when present. For USB, keep `VID`, `PID`, and any revision or interface suffix. Record the Windows build, laptop or board model, adapter driver provider/version, and whether the goal is On-Demand or Concurrent (Wi-Fi alongside AirDrop).
@@ -42,8 +51,9 @@ Useful starting points are `iwxradio/src/cards.h` and upstream `iwlwifi`/OpenBSD
 
 ## 3. Implement and wire up the selected path
 
-* **Radio and firmware.** Update the family matcher when needed. A new radio can reuse the existing radio pipe contract in `iwxradio/src/radio_link.h` and the shared backend and platform code where applicable. Scope shared changes to the proven family or capability and cover an existing profile in regression checks. Start a new backend in On-Demand mode and enable only the capabilities it implements. For daemon contracts, firmware and deeper bring-up, read [radio bring-up](references/radio-bringup.md).
-* **Service.** In `app/service/CardCatalog.cs`, set the profile match, capabilities, driver provider names and BAR minimum as applicable. If validation is board-specific, constrain the service match to the proven subsystem and revision and apply the same scope to the INF, installer, diagnostics and restore. Add a manual model when a distinct user-selectable model is needed and keep its scope consistent with auto-detection. For a new chip family, add a `ChipKind` and an `IChipModule` in its vendor's backend under `app/service/Radio/` (a new brand also gets an `IVendorBackend` registered in `RadioBackends`). Put chip-specific start tuning in `Adapt`/`ChipArgs` and pass only arguments the daemon accepts. Experimental options in the client are greyed out on cards whose radio does not act on them, so declare only the options the chip really implements.
+* **Radio and firmware.** Update the family matcher when needed. A new radio can reuse the existing radio pipe contract in `radiocommon/include/radio_link.h` and the shared backend and platform code where applicable. Scope shared changes to the proven family or capability and cover an existing profile in regression checks. Start a new backend in On-Demand mode and enable only the capabilities it implements. For daemon contracts, firmware and deeper bring-up, read [radio bring-up](references/radio-bringup.md).
+* **Production service (Rust first).** In rust/crates/nekodrop-service/src/ start at card_catalog.rs (builtin_profiles, classify_instance_id, manual_models), card.rs (binding), radio_backends.rs and supervisor_launch.rs. Cover matching and a near miss on the same bus. Check the firmware plan in nekodrop-core/src/firmware.rs, the backend radio.json, scripts/driver-settings.ps1 and the GPUI MCP hardware inventory. For an independent radio use radiocommon/include/ and the NPP-Radio v1 manifest contract, not the user plugin SDK. See [the lab](../../../docs/CARD-LAB.md).
+* **Parity.** Update the equivalent entries in app/service/CardCatalog.cs and app/service/Radio/ where applicable. This is the C# reference, not the production service. CI compares both launch dumps; preserve unrelated cards. Keep board restrictions equally narrow across all layers.
 * **Chip behaviour (`ChipTraits`).** The Supervisor never tests chip kinds; it reads traits. Set only the ones the card needs, each backed by a log or an issue: `Stop` (kill, or ask the radio to quit cleanly), `EarlyFirmwareFault`, `SlowScan` (a full scan takes the radio off AWDL for seconds), `FinishScanBeforeStop` (stopping mid-scan wedges the card), `PanelHints`, `RestoreDriverOnFailedStart`, `PassiveChannelFallback`, `ReportsFirmwareMac`, `LiveStationModeSwitch`. A behaviour no trait covers gets a new trait with a self-test, not a chip check in the Supervisor.
 * **Check the launch plan.** Diff `NekoDropService --dump-radio-launches` before and after: every existing card's launch must stay byte-for-byte the same unless the change is meant for it. Extend `CardCatalog.SelfTest()` to cover the match, traits and launch plan. For a board-limited port, test another board and revision with the same `VEN`/`DEV`.
 * **Binding, installer and recovery.** For PCI adapters using the common register proxy, add the verified ID to `driver/regproxy/winawdl_regproxy.inf`. A dedicated driver uses its own equally narrow match. Keep `installer/install.ps1`, `installer/report.ps1`, and `installer/restore.ps1` aligned with the service catalog and applicable INF. Preserve Windows PowerShell 5.1 compatibility and the four-hex-digit device ID boundary. When adding a daemon, check packaging, required firmware and licenses, and the stop lists in install, uninstall, restore and diagnostics.
@@ -64,18 +74,21 @@ Reuse `WifiStation` and `StaDevice` for the Wi-Fi station when the backend can i
 
 ## 6. Build and verify
 
-From the repository root on Windows, with the .NET 8 SDK, run the offline catalog checks against the service built from this checkout. They require neither the target card nor administrator rights.
+Run the smallest relevant checks first. In the checkout:
 
 ```powershell
-dotnet publish .\app\service\NekoDrop.Service.csproj -c Release -o .\build\card-check
-.\build\card-check\NekoDropService.exe --selftest
-.\build\card-check\NekoDropService.exe --dump-radio-launches > .\build\launches-after.txt
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\install.ps1 -SelfTest
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\report.ps1 -SelfTest
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\restore.ps1 -SelfTest
+.\dev.ps1 check
+.\dev.ps1 test
+.\dev.ps1 build intel  # only if the selected backend is iwxradio
 ```
 
-Check that the service, installer, diagnostic report, restore script and relevant INF all agree on what IDs are accepted. Keep the shared installer/report tables synchronized. Use the affected backend's `scripts/build-radio*.ps1` entry point for its native build and offline tests. For a test package, follow the Windows toolchain requirements and run `scripts/fetch-deps.ps1`, then `scripts/build-installer.ps1`; a pull request also gets an unsigned installer as the CI `installer` artifact. On other hosts use the repository's portable checks where applicable and record which Windows checks still need to run. [Build guide](../../../docs/HOW-IT-WORKS.md#building-from-source) · [Windows CI workflow](../../../.github/workflows/build.yml)
+Use doctor to check prerequisites first. Build only the selected backend; a build may need downloads and is not a hardware test. No driver binding is needed. Use GitHub Actions for Rust verification on the maintainer PC, not local cargo builds. For authorized branch verification:
+
+```powershell
+gh workflow run verify.yml --ref <branch> -f crates="nekodrop-service nekodrop-mcp"
+```
+
+For a full PR check see [build.yml](../../../.github/workflows/build.yml): verify-manifests, service self-tests and Rust vs C# --dump-radio-launches parity. Report skipped jobs. PRs do NOT produce an installer; coordinate a maintainer-built test package or an existing preview. Do not initiate signing or a release for testing.
 
 ## 7. Validate on the target card
 
@@ -83,4 +96,4 @@ Keep the vendor Wi-Fi driver and the [restore procedure](../../../docs/SUPPORT.m
 
 * Confirm the exact profile matches and the radio reaches ready. Check AWDL discovery and transfer a file in both directions with an Apple device. Record Windows build, hardware ID including board/revision, mode, transfer results and speeds.
 * Stop AirDrop and verify that Windows Wi-Fi comes back in On-Demand mode. Test the restore entry point. Put the PC to sleep and wake it with nekodrop running. If claiming Concurrent support, test Wi-Fi connectivity during a transfer and verify the supported bands and fallback.
-* Collect the diagnostic report after the test. Mark build-only or partly tested support as experimental and name the modes and directions still pending. Update both READMEs and [compatibility tables](../../../docs/COMPATIBILITY.md) when the supported scope changes. Include the exact match, upstream provenance, offline checks, hardware results and any gaps in the local handoff or an authorized PR. [Test methodology](../../../docs/TESTING.md)
+* Collect the diagnostic report after the test. Mark build-only or partly tested support as experimental and name the modes and directions still pending. Update the applicable localized READMEs and [compatibility tables](../../../docs/COMPATIBILITY.md) when the supported scope changes. Include the exact match, upstream provenance, offline checks, hardware results and any gaps in the local handoff or an authorized PR. [Test methodology](../../../docs/TESTING.md)

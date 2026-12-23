@@ -6,12 +6,15 @@
 
 ---
 
-## Unreleased / 尚未发布
+## Unreleased
 
-- Optional experimental RTL8922AE (`10EC:8922`) same-channel Wi-Fi and AirDrop build. Standard builds and RTL8922AE-VS remain On-Demand.
+### 中文
 - RTL8922AE（`10EC:8922`）新增同信道 Wi-Fi 与 AirDrop 并发实验构建。常规构建及 RTL8922AE-VS 保持按需接管。
+- **首页底部边距**：窗口较矮、需要滚动时，首页内容不再在窗口底边上方被切断，会一直延伸到底边。
 
----
+### English
+- Optional experimental RTL8922AE (`10EC:8922`) same-channel Wi-Fi and AirDrop build. Standard builds and RTL8922AE-VS remain On-Demand.
+- **Home page bottom gap:** when the window is short enough to scroll, the home page now runs to the bottom edge instead of being cut off just above it.
 
 ## v3.6.1 (Preview / 预览版)
 

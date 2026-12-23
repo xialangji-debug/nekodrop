@@ -10,7 +10,7 @@ Most cards are adapted by someone who does not have the card, together with some
 ## Each test round
 
 * One change per test build. Name the build after the change, and say in one sentence what it should change in the log.
-* Hand over the CI `installer` artifact from the pull request, or a release marked as a preview. Do not ask the owner to build from source unless they offer.
+* PR CI skips the installer job. Hand over a maintainer-provided test build or an existing preview matching the change. Record its exact commit and hash. Use radio_test_status for a live snapshot, then card_handoff or .\dev.ps1 handoff with the ID. Record local observations separately from peer confirmation; a local decode is not over-air TX evidence. Do not ask the owner to build from source unless they offer.
 * Give a fixed script: install, wait for the radio to report ready, send the same file to the Apple device, receive it back, stop AirDrop, check Windows Wi-Fi, then run `report.ps1` and attach both files.
 * Read the whole report before answering. The first failing stage decides the next build: driver handoff, BAR mapping, firmware load, radio ready, AWDL frames, application transfer.
 * Add instrumentation in the build before guessing. A log line naming the failing register, command or stage costs one round; a wrong guess costs several.

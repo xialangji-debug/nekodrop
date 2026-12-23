@@ -57,14 +57,13 @@ MediaTek 的 **MT7902**、**MT7925 / RZ717**、**MT7922 / RZ616**（钻石级，
 
 ### 哪些网卡没有同时模式
 
-- **Intel BE200**：同时模式会导致固件崩溃，目前关闭，选了也会按需运行（[#153](https://github.com/zheznanohana/nekodrop/issues/153)）。
 - **MediaTek MT7921 / RZ608、MT7927 / RZ738**：仅按需运行。
 - **所有 Realtek PCIe 网卡**（RTL8852CE、RTL8852BE、RTL8822CE、RTL8821CE、RTL8922AE、RTL8922AE-VS）：仅按需运行。
-- **受支持的 Realtek USB 网卡**（**RTL8832CU** Gold、**RTL8821CU** 实验性）：通过 WinUSB 按需接管，传完交还厂商驱动。
+- **受支持的 Realtek USB 网卡**（**RTL8832CU** Gold、**RTL8821CU** / **RTL8811CU** Silver）：通过 WinUSB 按需接管，传完交还厂商驱动。
 
 在这些卡上选了同时模式，nekodrop 也会自动按需运行并显示「当前按需运行」，这不是故障。
 
-**Intel BE201**（`A840` / `7740` FM）和 Panther Lake 的 **BE211**（`8086:E440`）支持实验性同时模式；BE201 在同时模式下收 iPhone 发来的大文件可能停住，收大文件时建议切到按需。
+[Intel BE200](https://github.com/zheznanohana/nekodrop/pull/439)、**BE201**（`A840` / `7740` FM）和 Panther Lake 的 **BE211**（`8086:E440`）支持实验性同时模式；BE201 在同时模式下收 iPhone 发来的大文件可能停住，收大文件时建议切到按需。
 
 > **仅局域网互传网卡（如 Intel AC 3165，`v3.3.5+`）**：这类网卡不支持 AirDrop，nekodrop 不会接管或替换你的无线网卡驱动，Windows 原厂 Wi-Fi 保持不动，可直接使用小米互传、LocalSend 等局域网互传协议。
 
@@ -92,7 +91,7 @@ MediaTek 的 **MT7902**、**MT7925 / RZ717**、**MT7922 / RZ616**（钻石级，
 | 网卡支持同时模式，主要用 Wi-Fi 上网，经常 AirDrop | **同时上网和 AirDrop** |
 | 需要开热点、用企业网 / 校园 802.1X、某些软件要求无线网卡 | **传文件时临时接管网卡** |
 | 很少用 AirDrop，想要原厂驱动的全速 Wi-Fi | **传文件时临时接管网卡** |
-| 网卡是 BE200、MT7921、MT7927 或 Realtek（含 USB） | 只能按需，选哪个都一样 |
+| 网卡是 MT7921、MT7927 或 Realtek（含 USB） | 只能按需，选哪个都一样 |
 | 电脑插着网线 | 同时模式也行；网线上网不受影响，也可以在左侧栏 **Wi-Fi** 页面里断开 nekodrop 的 Wi-Fi，AirDrop 会更快 |
 | 暂时不想被附近设备看到 | **暂停 AirDrop** |
 

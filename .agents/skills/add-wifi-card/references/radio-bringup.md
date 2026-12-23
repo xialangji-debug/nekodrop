@@ -10,7 +10,7 @@ Read this when the adapter needs radio code, additional firmware, or a new backe
 
 ## Readiness and diagnostics
 
-`app/service/Supervisor.Lines.cs` (with the scan handling in `Supervisor.Launch.cs`) and `installer/report.ps1` are the source of truth for parsed messages. Follow the matching daemon's `radio: ` output contract when implementing equivalent events.
+Rust service logs (rust/crates/nekodrop-service/src/supervisor*.rs and control_parser.rs) and `installer/report.ps1` are the source of truth for parsed messages. Follow the matching daemon's `radio: ` output contract when implementing equivalent events.
 
 | Message after `radio: ` | Use |
 |---|---|
@@ -30,12 +30,12 @@ Instrument the first failing stage. Put numbered checkpoints on the bring-up pat
 * Keep per-device initialization and transport quirks scoped. AX210-family initialization omits `nic_config`. AX211 API 68 omits `LOW_LATENCY_CMD`. Verify frame formatting too. Some AX210-family firmware appends an FCS that the backend strips before handing the frame to awdld.
 * Preserve passive channel handling and the firmware's country/source semantics. Report peer channel changes so the service can coordinate 2.4 GHz discovery and 5 GHz transfers.
 * Single-channel Concurrent backends need coordination between station Wi-Fi and AWDL. `mtradio/` implements channel time sharing for MT7902 and limits station Wi-Fi to the applicable band. [MT7902 backend notes](../../../../mtradio/README.md)
-
-## Bus, power and lifecycle
-
-* Keep `MSISupported` in the binding INF. Windows assigns the card an interrupt even though the proxy uses none; without MSI it asks for INTx, which some boards do not route to the Wi-Fi slot (an AX200 failed with code 12 until a restart).
-* If bring-up hangs on bus accesses, disable PCIe ASPM, L1 substates and CLKREQ for the device while the radio owns it, as the rtw89 port does.
-* Allocate DMA memory below 4 GiB in adaptive batches with retries and back-off, and fall back to smaller rings when locked low memory is short, instead of failing the start. Log how many pages were found.
-* Stop cleanly: let the daemon finish DMA shutdown before the service restarts the device (devourer), let a running scan end before stopping when stopping mid-scan wedges the card (MT792x, `FinishScanBeforeStop`), and recover the ownership handshake when sleep left the Wi-Fi subsystem in reset (MT7922).
-* Bring up a listener or interface once per firmware boot; creating it twice confuses some firmware (BE201).
-* Pin firmware to an exact linux-firmware commit and per-file SHA-256 in `scripts/fetch-deps.ps1`, including PNVM and board files.
+
+## Bus, power and lifecycle
+
+* Keep `MSISupported` in the binding INF. Windows assigns the card an interrupt even though the proxy uses none; without MSI it asks for INTx, which some boards do not route to the Wi-Fi slot (an AX200 failed with code 12 until a restart).
+* If bring-up hangs on bus accesses, disable PCIe ASPM, L1 substates and CLKREQ for the device while the radio owns it, as the rtw89 port does.
+* Allocate DMA memory below 4 GiB in adaptive batches with retries and back-off, and fall back to smaller rings when locked low memory is short, instead of failing the start. Log how many pages were found.
+* Stop cleanly: let the daemon finish DMA shutdown before the service restarts the device (devourer), let a running scan end before stopping when stopping mid-scan wedges the card (MT792x, `FinishScanBeforeStop`), and recover the ownership handshake when sleep left the Wi-Fi subsystem in reset (MT7922).
+* Bring up a listener or interface once per firmware boot; creating it twice confuses some firmware (BE201).
+* Pin firmware to an exact linux-firmware commit and per-file SHA-256 in `scripts/fetch-deps.ps1`, including PNVM and board files.

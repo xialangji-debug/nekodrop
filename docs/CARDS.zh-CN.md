@@ -1,12 +1,14 @@
 # 支持的网卡与适配新网卡
 
+[网卡等级与适配进展](https://nekodrop.studiozhe.com/cards/) · [网卡适配工作台](CARD-LAB.md)
+
 [English](CARDS.md) · 简体中文 · [返回 README](readme/README.zh-CN.md)
 
 ## 支持的网卡
 
 nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`）直接驱动无线网卡芯片，每个网卡家族一个用户态 radio：
 
-- **Intel** 22000 / AX210 族，以及实验性的 **BE200**（`nekodrop-radio.exe`，移植自 [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) 的 `hal_iwx`）：同时连 Wi-Fi 或按需接管（BE200 目前只能按需）。
+- **Intel** 22000 / AX210 族，以及实验性的 **BE200**（`nekodrop-radio.exe`，移植自 [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) 的 `hal_iwx`）：同时连 Wi-Fi 或按需接管（BE200 同时模式为实验性）。
 - **Realtek RTL8852CE**（`nekodrop-radio-rtl.exe`，基于 [winawdl](https://github.com/raph559/winawdl)/[devourer](https://github.com/raph559/devourer)）：按需接管。
 - **Realtek RTL8922AE**（[`nekodrop-radio-rtw89.exe`](RTL8922AE.md)）：实验性，仅按需接管。
 - **Realtek RTL8832CU**（USB，`nekodrop-radio-rtl.exe --usb 2357:0150`，经 WinUSB 绑定）：实验性，仅按需接管。
@@ -31,22 +33,22 @@ nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`�
 | Intel Wi-Fi 6E AX411 / Killer AX1690（CNVi） | 与 AX211 相同 | `so-a0-gf4-a0-68` + PNVM（`iwx`，同时连 Wi-Fi / 按需） | ✅ 用户实测可用（[#37](../../../issues/37)） |
 | So 平台上的 Intel Wi-Fi 6 AX203 / 9560 | 与 AX211 相同 | `so-a0-hr/jf-b0-68`（`iwx`，同时连 Wi-Fi / 按需） | ⚠️ 未测试 |
 | Intel Wi-Fi 6 AX201（SoF/HR2） | `8086:7AF0` / `7A70`，`SUBSYS_00748086` | `so-a0-hr-b0-68`（`iwx`） | 🧪 社区实测双向可用（少见变体，与常见 AX201 不同）；44 和 149 信道自动使用 [20 MHz](AX201-SOF.md#channel-149-20-mhz) |
-| **Realtek RTL8852CE** | `10EC:C852` | 内嵌固件（`devourer`，仅按需接管） | ✅ 已内置；用户实测双向可用，峰值约 **24.5 MB/s**（[#61](../../../issues/61)） |
+| **Realtek RTL8852CE** | `10EC:C852` | 内嵌固件（`devourer`，仅按需接管） | 黄金 · 按需双向实测。 |
 | **Realtek RTL8852BE** | `10EC:B852` `B85B` | 内嵌固件（`devourer`，仅按需接管） | 🧪 实验性，已内置；一台 `10EC:B852` 电脑与 iPhone 双向隔空投送已实测：收约 32 MB/s，发 36–40 MB/s |
 | **Realtek RTL8822CE** | `10EC:C822` | 内嵌固件（`devourer`，仅按需接管） | 🧪 实验性，已内置；一台电脑与 iPhone 双向隔空投送已实测，还没有帧聚合（[#462](../../../pull/462)） |
-| **Realtek RTL8821CE** | `10EC:C821` | 内置（`devourer`，仅按需） | 实验性，已内置；在一台 Lenovo YOGA 530-14ARR / Windows 10 22H2 上验证了固件启动、8821C PHY/RF 初始化、RX 数据流和 pcap 抓包。贡献者已实测与 Mac 双向 AirDrop（#565） |
+| **Realtek RTL8821CE** | `10EC:C821` | 内置（`devourer`，仅按需） | 白银 · Mac 双向已验证，3.5.0 正式版复测通过。 [#565](../../../issues/565) |
 | **Realtek RTL8922AE** | `10EC:8922` | linux-firmware（`rtw89radio`，仅按需接管） | 🧪 实验性，已与 iPhone 真机双向验证。见 [硬件与测速记录](RTL8922AE.md)。 |
-| **Realtek RTL8832CU**（USB） | `2357:0150`（USB ID） | 内嵌固件（`devourer`，`nekodrop-radio-rtl.exe --usb 2357:0150`，WinUSB 接管，仅按需） | 🧪 实验性，已内置；已实测双向 AirDrop（PC→iPhone 约 2.5 MB/s，iPhone→PC 约 10 MB/s）；发送稳定且在干净机器上验证交还 Wi-Fi 后定 Gold |
+| **Realtek RTL8832CU**（USB） | `2357:0150`（USB ID） | 内嵌固件（`devourer`，`nekodrop-radio-rtl.exe --usb 2357:0150`，WinUSB 接管，仅按需） | 黄金 · TP-Link，200 MB 双向实测。 [#531](../../../issues/531) |
 | **MediaTek MT7902** | `14C3:7902` | linux-firmware `WIFI_RAM_CODE_MT7902_1`（移植自 `mt76`，同时连 Wi-Fi（仅 5 GHz）与按需接管） | ✅ 已内置；双向 AirDrop（接收约 15 MB/s，发送约 5 MB/s）与同时连 Wi-Fi 均已真机实测（[#34](../../../pull/34)、[#47](../../../pull/47)） |
 | **MediaTek MT7925** | `14C3:7925` | linux-firmware `WIFI_RAM_CODE_MT7925_1_1`（`mtradio --mt7925`，同时连 Wi-Fi（仅 5 GHz）与按需接管） | ✅ 已内置；双向 AirDrop（开启高吞吐模式发送均速约 37.5 MB/s / 峰值 52.5 MB/s，接收约 27.5 MB/s）与 5 GHz 同时连 Wi-Fi 均已真机实测（`SUBSYS_60001A3B`，[docs/MT7925.md](MT7925.md)） |
 | **MediaTek MT7927 / AMD RZ738**（Wi-Fi 7） | `14C3:7927` `14C3:6639` `14C3:0738` | linux-firmware `mediatek/mt7927/WIFI_*_MT6639*`（`mtradio --mt7927`，仅按需接管） | 🧪 实验性，已内置；一张卡与 iPhone 双向 AirDrop 可用，接收约 9 MB/s |
 | **MediaTek MT7922 / AMD RZ616** | \`14C3:0616\` \`14C3:7922\` | linux-firmware \`WIFI_RAM_CODE_MT7922_1\`（\`mtkradio\`，5 GHz 同时连 Wi-Fi / 按需） | **Diamond（钻石）**；5 GHz 并发和双向 AirDrop 已实测（[#387](../../../pull/387)，[MT7922.md](MT7922.md)） |
-| **MediaTek MT7921 / AMD RZ608** | `14C3:7961` `14C3:0608` | linux-firmware `WIFI_RAM_CODE_MT7961_1`（`mtkradio`，仅按需接管） | 🧪 实验性，已内置；一张 `14C3:7961` 与 iPad 双向 AirDrop 可用：接收 16–53 MB/s，发送约 0.5 MB/s（[#308](../../../issues/308)）。「同时」模式已关闭（[#72](../../../issues/72)） |
-| **MediaTek MT7920** | `14C3:7920` | linux-firmware `WIFI_RAM_CODE_MT7961_1a`（`mtkradio`，5 GHz 同时连 Wi-Fi / 按需） | 🧪 实验性，已内置；两台 Acer Nitro 双向传输成功，其中一台验证了 5 GHz 同时上网（[#490](https://github.com/zheznanohana/nekodrop/pull/490)、[#505](https://github.com/zheznanohana/nekodrop/pull/505)） |
+| **MediaTek MT7921 / AMD RZ608** | `14C3:7961` `14C3:0608` | linux-firmware `WIFI_RAM_CODE_MT7961_1`（`mtkradio`，仅按需接管） | 白银 · 7961 实测发 41 / 收 49 MB/s；并发见 #644，尚未合入。 [#643](../../../pull/643) · [#644](../../../pull/644) |
+| **MediaTek MT7920** | `14C3:7920` | linux-firmware `WIFI_RAM_CODE_MT7961_1a`（`mtkradio`，5 GHz 同时连 Wi-Fi / 按需） | 铂金 · 🧪 实验性，已内置；两台 Acer Nitro 双向传输成功，其中一台验证了 5 GHz 同时上网（[#490](https://github.com/zheznanohana/nekodrop/pull/490)、[#505](https://github.com/zheznanohana/nekodrop/pull/505)） |
 | **Intel Wi-Fi 6 AX203**（Arrow Lake，CNVi） | `8086:7740` | linux-firmware `bz-b0-hr-b0-100` + PNVM（`iwx` 的 Bz/MLD 路径，同时连 Wi-Fi / 按需） | ✅ 已在真机实测：Mac ↔ PC 双向 AirDrop，Mac 能看到本机 |
 | Meteor Lake 上的 Intel Wi-Fi 6E AX211（Ma，CNVi） | `8086:7E40` | linux-firmware `ma-b0-gf-a0-89` + PNVM（`iwx` 的 AX210 传输 + MLD 路径，同时连 Wi-Fi / 按需） | 🧪 实验性，已内置；在一台真机上双向 AirDrop 可用 |
 | Intel SnJ `2726`、QnJ `2720`、Ma `2729` | `8086:` | 上游没有固件 | ❌ |
-| **Intel Wi-Fi 7 BE200**（独立网卡） | `8086:272B` | linux-firmware `gl-c0-fm-c0-100`（`iwx` 的 Bz/MLD 路径，目前只能按需） | 🧪 实验性，已内置；`v2.2.9` 已加固 4096 字节页对齐与双 LMAC 诊断，欢迎实测反馈（[#53](../../../issues/53)、[docs/BE200.md](BE200.md)） |
+| **Intel Wi-Fi 7 BE200**（独立网卡） | `8086:272B` | gl-c0-fm-c0-100 · 同时联网（实验性）/ 按需 | 白银 · 已合入并发与启动修复，需复测不同信道。 [#438](../../../pull/438) [#439](../../../pull/439) [#617](../../../issues/617) |
 | Intel Wi-Fi 6E AX211（Lunar Lake，CNVi） | `8086:A840`，子系统 `0090` `0094` `0098` `009C` | linux-firmware `bz-b0-gf-a0-100` + PNVM（`iwx` 的 Bz/MLD 路径，同时连 Wi-Fi / 按需） | 🧪 实验性，v2.8.7 起支持（[#383](../../../issues/383)） |
 | **Intel Wi-Fi 7 BE201**（CNVi） | `8086:A840`；`8086:7740`，子系统 `00E0` `00E4` `00E8` `00EC` | linux-firmware `bz-b0-fm-c0-100`（`iwx` 的 Bz/MLD 路径，同时联网（实验性）与按需） | 🧪 实验性，已内置；`A840` 已在一台真机上双向 AirDrop 可用；`7740` 上的 BE201 于 [#347](../../../issues/347) 加入，走同一条路径，尚未在 `7740` 真机验证；同时联网时 iPhone 给电脑传大文件会卡住，传大文件请用按需模式；Wi-Fi 重连需要重启固件，会中断约 13–25 秒（[docs/BE200.md](BE200.md)） |
 | Panther Lake 上的 **Intel Wi-Fi 7 BE211**（CNVi） | `8086:E440` | linux-firmware `sc-a0-wh-b0-c102`（`iwx` 的 Bz/MLD 路径，同时联网（实验性）与按需） | 🧪 实验性，已内置；发送峰值 24.6 MB/s，接收 23.8 MB/s（[#477](../../../pull/477)） |
@@ -62,7 +64,7 @@ nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`�
 
 ## 适配新网卡
 
-nekodrop 只支持上表里的网卡。**单纯要求支持其他网卡、不附代码的 issue 会直接关闭**，并附上本节链接。我们只能适配手上有的网卡，或者有人移植并在真机上测过的网卡。其他笔记本网卡，比如 Lunar Lake 上的 BE211、高通、博通，都需要重新移植驱动，不是加一个设备 ID 就能支持的。
+欢迎只登记硬件或参加实测，不必先写代码。请先查重，再用[网卡申请模板](https://github.com/zheznanohana/nekodrop/issues/new?template=new_card.yml)提交。没有适配计划时可能归档，欢迎补充实测后重开。
 
 如果你手上有这张卡，想自己适配，欢迎提 PR：
 

@@ -5,4 +5,4 @@ description: Assess and add support in nekodrop for an unlisted Wi-Fi adapter, P
 
 # Adapt a Wi-Fi card for nekodrop
 
-Read the shared [add-wifi-card skill](../../../.agents/skills/add-wifi-card/SKILL.md) in this checkout and follow its workflow. The path from the repository root is `.agents/skills/add-wifi-card/SKILL.md`.
+For a supplied ID, assess it rather than the host adapter. Start with the checkout dev.ps1 card command or MCP card_assess; see [Card Lab](../../../docs/CARD-LAB.md). Read the shared [add-wifi-card skill](../../../.agents/skills/add-wifi-card/SKILL.md) in this checkout and follow its workflow. The path from the repository root is `.agents/skills/add-wifi-card/SKILL.md`.

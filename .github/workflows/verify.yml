@@ -16,6 +16,12 @@ on:
       - 'app/client/Locales/**'
       - 'CHANGELOG.md'
       - 'scripts/**'
+      - 'sdk/radio/**'
+      - 'docs/cards.json'
+      - 'dev.ps1'
+      - 'installer/*.ps1'
+      - 'driver/**/*.inf'
+      - '*radio/radio.json'
       - '.github/workflows/verify.yml'
       - '.github/workflows/build.yml'
       - '.github/workflows/release.yml'
@@ -27,6 +33,12 @@ on:
       - 'app/client/Locales/**'
       - 'CHANGELOG.md'
       - 'scripts/**'
+      - 'sdk/radio/**'
+      - 'docs/cards.json'
+      - 'dev.ps1'
+      - 'installer/*.ps1'
+      - 'driver/**/*.inf'
+      - '*radio/radio.json'
       - '.github/workflows/verify.yml'
       - '.github/workflows/build.yml'
       - '.github/workflows/release.yml'
@@ -48,6 +60,20 @@ concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
+  adapter-lab:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read-only adapter fixtures, generated catalog and documentation
+        shell: pwsh
+        run: |
+          ./dev.ps1 test
+          python -X utf8 scripts/card_docs.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   version-and-changelog:
     runs-on: ubuntu-latest
     steps:

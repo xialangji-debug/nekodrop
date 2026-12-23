@@ -40,6 +40,7 @@
 - [@mihomoQ](https://github.com/mihomoQ)：Intel 无线电的接收重排与热路径优化、DHCP 与断线重连修复、托盘加固，以及保留文件时间选项（[#328](../../../pull/328)、[#333](../../../pull/333)、[#355](../../../pull/355)、[#378](../../../pull/378)、[#379](../../../pull/379)、[#380](../../../pull/380)、[#381](../../../pull/381)、[#392](../../../pull/392)）。
 - [@eitelkeit0708](https://github.com/eitelkeit0708)：AirDrop 与 AWDL 的发现、预览图和原始照片兼容修复，以及 MediaTek 多设备与接收停滞恢复（[#434](../../../pull/434)、[#435](../../../pull/435)、[#436](../../../pull/436)、[#440](../../../pull/440)、[#444](../../../pull/444)、[#445](../../../pull/445)、[#446](../../../pull/446)）。
 - [@cute-aaa](https://github.com/cute-aaa)：小米互传支持，以及双向收发的稳定性修复和真机验证（[#297](../../../pull/297)、[#372](../../../pull/372)、[#402](../../../pull/402)）。
+- [@TakeruF](https://github.com/TakeruF)：[anDrop](https://github.com/TakeruF/androp) 作者。NekoDrop 的华为分享基于 anDrop 的实现。他还分享了小米互传「所有人」模式的免登录双向收发代码和真机测试结果。
 - [@Anira-Dev](https://github.com/Anira-Dev)：Intel BE200 同时连 Wi-Fi 支持与跨信道提速（[#438](../../../pull/438)、[#439](../../../pull/439)）。
 - [@zero1025](https://github.com/zero1025)：Panther Lake 平台 Intel AX211 / BE211（`8086:E440`，GF）支持（[#428](../../../pull/428)）。
 - [@Windyskr](https://github.com/Windyskr)：Realtek RTL8852BE 双向 AirDrop（[#350](../../../pull/350)）。

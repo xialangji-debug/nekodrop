@@ -78,7 +78,7 @@ The card is really driven by one of five C/C++ user-mode programs (radios), chos
 The radio loads the card's firmware, exchanges data with the card through user-mode DMA (PCIe / CNVi) or WinUSB (USB), and on capable cards runs two "interfaces" at once:
 
 - **Interface 0: AWDL.** Listens for and sends Apple's AWDL frames. AirDrop usually sits on channel 6, 44 or 149.
-- **Interface 1: an ordinary Wi-Fi client.** Joins your router like any computer, with WPA2 (four-way handshake and so on). **Only some radios have this**: Intel (except BE200; BE201 / BE211 are experimental) and MediaTek MT7902 / MT7925 / MT7922 / MT7920 do; all Realtek cards (including USB), MT7921, MT7927 and BE200 currently run on demand only.
+- **Interface 1: an ordinary Wi-Fi client.** Joins your router like any computer, with WPA2 (four-way handshake and so on). **Only some radios have this**: Intel (BE200 / BE201 / BE211 are experimental) and MediaTek MT7902 / MT7925 / MT7922 / MT7920 do; all Realtek cards (including USB), MT7921 and MT7927 currently run on demand only.
 
 The service reads each card's capability list (`CardCatalog`): if a card can't keep Wi-Fi beside AirDrop, it runs on demand; if a card's Wi-Fi client can't do 2.4 GHz (these MediaTek cards), Concurrent mode joins only the router's 5 GHz band; and LAN-share-only cards (like Intel AC 3165) keep Windows' vendor driver untouched without enabling AirDrop.
 

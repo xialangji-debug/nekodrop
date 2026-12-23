@@ -30,6 +30,8 @@ DELETE_PATHS = [
     "app/NekoDrop.Core/Networking/ClashTun.cs",
     "scripts/export-gitee.py",
     ".github/workflows/gitee-sync.yml",
+    # Code-review configuration for the GitHub repository only.
+    ".ironbee",
 ]
 
 LOCALE_REMOVE_KEYS = (
@@ -616,6 +618,14 @@ def strip_build_and_installer(root: Path) -> None:
     t = sub_required(
         t, r"^[ \t]*rust/target/release/nekodrop-flclash-shim\.exe\r?\n", "", str(p), re.M
     )
+    t = sub_required(t, r" -p nekodrop-flclash-(?:link|shim)\b", "", str(p))
+    write_text(p, t)
+
+    # 33b. .github/workflows/verify.yml
+    p = root / ".github/workflows/verify.yml"
+    t = read_text(p)
+    # Keep the line's indentation when the removed packages come first on it.
+    t = sub_required(t, r"-p nekodrop-flclash-(?:link|shim) ", "", str(p))
     write_text(p, t)
 
     # 34. scripts/build-rust-client.ps1

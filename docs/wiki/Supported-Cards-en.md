@@ -17,61 +17,58 @@ For what "Concurrent" and "On demand" mean, see [Modes](Modes-Concurrent-vs-On-D
 - **Concurrent**: one card does Wi-Fi internet and AirDrop at once. Windows' Wi-Fi icon disappears and your internet goes through nekodrop.
 - **On demand**: Windows keeps Wi-Fi as usual; nekodrop borrows the card only while AirDrop is in use, and Wi-Fi drops while it does.
 
-### Intel (radio driver: `iwxradio`)
+<!-- cards:begin -->
+[Adapter status & evidence](https://nekodrop.studiozhe.com/cards/?lang=en) · 2026-12-22 · [Race](https://nekodrop.studiozhe.com/race/)
 
-| Card | Modes | 2.4 GHz in Concurrent? | Status |
-|---|---|---|---|
-| AX201, and 9560 / 9462 / 9461 on the same platform (Qu/QuZ) | Concurrent / On demand | ✅ Yes | ✅ AX201 tested by the author; 9560 tested by a user ([#45](https://github.com/zheznanohana/nekodrop/issues/45)) |
-| AX200 | Concurrent / On demand | ✅ Yes | ✅ User-tested ([#1](https://github.com/zheznanohana/nekodrop/issues/1), [#4](https://github.com/zheznanohana/nekodrop/issues/4)) |
-| AX210 | Concurrent / On demand | ✅ Yes | ✅ User-tested ([#14](https://github.com/zheznanohana/nekodrop/issues/14), [#18](https://github.com/zheznanohana/nekodrop/issues/18)) |
-| AX211 | Concurrent / On demand | ✅ Yes | ✅ User-tested ([#29](https://github.com/zheznanohana/nekodrop/issues/29)); PC → iPhone about 20–58 MB/s |
-| AX411 / Killer AX1690 | Concurrent / On demand | ✅ Yes | ✅ User-tested ([#37](https://github.com/zheznanohana/nekodrop/issues/37)) |
-| AX203 (Arrow Lake, `8086:7740`); AX211 on the same ID | Concurrent / On demand | ✅ Yes | ✅ AX203 hardware-tested (two-way AirDrop with a Mac); AX211 on Arrow Lake added in v2.4.5 ([#30](https://github.com/zheznanohana/nekodrop/issues/30)) |
-| AX201 (SoF / HR2, `8086:7AF0` / `8086:7A70`, subsystem `00748086` / `00708086`) | Concurrent / On demand | ✅ Yes | 🧪 Experimental. `7AF0:00748086` uses 20 MHz on channels 149 and 44 (since v3.1.0); `7A70:00748086` starts at 80 MHz and auto-switches to 20 MHz if 5 GHz TX stalls ([#478](https://github.com/zheznanohana/nekodrop/issues/478)); `7A70:00708086` fixes LTR delay & single-frame RX ([#517](https://github.com/zheznanohana/nekodrop/issues/517)); see the [AX201 SoF notes](https://github.com/zheznanohana/nekodrop/blob/main/docs/AX201-SOF.md) |
-| AX201 (Meteor Lake, `8086:7E40`, HR2) | Concurrent / On demand | ✅ Yes | 🧪 Experimental, added in v2.7.10 ([#331](https://github.com/zheznanohana/nekodrop/issues/331)) |
-| AX211 (Meteor Lake, `8086:7E40`, Ma) | Concurrent / On demand | ✅ Yes | 🧪 Experimental, added in v2.5.10 ([#246](https://github.com/zheznanohana/nekodrop/pull/246)); two-way AirDrop with an iPhone on one tested PC. PC → iPhone is ~0.3 MB/s while the iPhone is on Wi-Fi off channel 149 (~4.3 MB/s with iPhone Wi-Fi off, [#245](https://github.com/zheznanohana/nekodrop/issues/245)); RX Block Ack & concurrent Wi-Fi scheduling tuned in v3.3.5 ([#549](https://github.com/zheznanohana/nekodrop/issues/549)) |
-| BE200 (Wi-Fi 7, `8086:272B`) | **On demand only** | — | 🧪 Experimental. Sending uses A-MPDU on the MLD listener (~**32 MB/s** to an iPhone on one laptop, back-to-back sends included, [#528](https://github.com/zheznanohana/nekodrop/pull/528)); receiving is slow and large files can stall ([#153](https://github.com/zheznanohana/nekodrop/issues/153), [#281](https://github.com/zheznanohana/nekodrop/issues/281), [#295](https://github.com/zheznanohana/nekodrop/issues/295)). Concurrent crashes its firmware and is disabled (choosing Concurrent runs on demand) |
-| AX211 (Lunar Lake, `8086:A840`, subsystem `009x`) | Concurrent / On demand | ✅ Yes | 🧪 Experimental, since v2.8.7 ([#383](https://github.com/zheznanohana/nekodrop/issues/383)) |
-| BE201 (Wi-Fi 7, CNVi, `8086:A840`; Arrow Lake `8086:7740` FM subsystems `00E0` / `00E4` / `00E8` / `00EC`) | Concurrent (experimental) / On demand | ✅ Yes | 🧪 Experimental and slow: `A840` verified both ways (~2–4 MB/s send, up to ~8 MB/s receive; large iPhone → PC files stall in Concurrent, use On demand; Wi-Fi reconnect restarts firmware for ~13–25 s). `7740` FM subsystems (`00E0`/`00E4`/`00E8`/`00EC`) added in v3.3.3 ([#347](https://github.com/zheznanohana/nekodrop/issues/347), [#540](https://github.com/zheznanohana/nekodrop/pull/540)), sharing the same firmware (radio boot & Wi-Fi verified; real-hardware AirDrop feedback welcome). BE211 on either ID (WH radio) is not supported |
-| BE211 (Wi-Fi 7, Panther Lake, `8086:E440`) | Concurrent (experimental) / On demand | ✅ Yes | 🧪 Experimental (since v3.0.9, [#477](https://github.com/zheznanohana/nekodrop/pull/477)): sending peaks at 24.6 MB/s (18 MB/s+ sustained), receiving 23.8 MB/s; since v3.1.5 back-to-back sends stay fast ([#488](https://github.com/zheznanohana/nekodrop/pull/488)) |
-| AX211 (Panther Lake, `8086:E440`, subsystem `0094`) | Concurrent / On demand | ✅ Yes | 🧪 Experimental |
+Built-in: Diamond = stable concurrent with 20+ MB/s both ways; Platinum = stable concurrent and restore; Gold = stable on demand and restore; Silver = two-way but limited; Bronze = awaiting two-way tests. Work in progress is not shipped.
 
-### MediaTek / AMD
+TX / RX: best concurrent AirDrop race averages, not peaks. Unsupported examples are not exhaustive. RTL8821CU: use MI_02 only, disable internal MI_00 Bluetooth and use external BLE with the peripheral role.
 
-| Card | Radio driver | Modes | 2.4 GHz in Concurrent? | Status |
+| Adapter | Hardware ID | Mode | Tier / status | Evidence & pending tests |
 |---|---|---|---|---|
-| MT7902 (`14C3:7902`) | `mtradio` | Concurrent / On demand | ❌ **5 GHz only** | ✅ Two-way AirDrop (~15 MB/s receive, ~5 MB/s send) and 5 GHz Concurrent Wi-Fi tested by the author |
-| MT7925 / AMD RZ717 (`14C3:7925` / `0717`) | `mtradio` | Concurrent / On demand | ❌ **5 GHz only** | ✅ Hardware-tested: two-way AirDrop (~37.5 MB/s avg / 52.5 MB/s peak send, ~27.5 MB/s receive) and 5 GHz Concurrent Wi-Fi |
-| MT7927 / AMD RZ738 (Wi-Fi 7, `14C3:7927` / `6639` / `0738`) | `mtradio` | **On demand only** | — | 🧪 Experimental, added in v2.7.7; two-way AirDrop tested on one card, receiving ~9 MB/s |
-| MT7922 / AMD RZ616 (`14C3:7922` / `0616`, `0B48:7922`) | `mtkradio` | Concurrent / On demand | ❌ **5 GHz only** | **Diamond**: 5 GHz Concurrent verified; AirDrop benchmarks **47.8 MB/s** sending and **41.5 MB/s** sustained receiving ([#387](https://github.com/zheznanohana/nekodrop/pull/387)). Since v3.3.0 also recognizes `0B48:7922` (e.g., Redmi Book Pro 15 2023, [#529](https://github.com/zheznanohana/nekodrop/issues/529), [#532](https://github.com/zheznanohana/nekodrop/pull/532)) |
-| MT7921 / AMD RZ608 (`14C3:7961` / `0608`) | `mtkradio` | **On demand only** | — | 🧪 Experimental; two-way AirDrop tested ([#308](https://github.com/zheznanohana/nekodrop/issues/308), [#338](https://github.com/zheznanohana/nekodrop/issues/338)); v3.3.5 fixed QoS Data framing for iPadOS 26.4 (Apple N1) and mid-transfer peer timeout stalls. Concurrent is disabled ([#72](https://github.com/zheznanohana/nekodrop/issues/72)) |
-| MT7920 (`14C3:7920`) | `mtkradio` | Concurrent / On demand | ❌ **5 GHz only** | 🧪 Experimental; two-way transfers on two Acer Nitro laptops, 5 GHz Concurrent verified on one (~29 MB/s receive, 7–15 MB/s send; [#490](https://github.com/zheznanohana/nekodrop/pull/490), [#505](https://github.com/zheznanohana/nekodrop/pull/505)); TX queue & RX Block Ack recovery tuned in v3.3.5 ([#536](https://github.com/zheznanohana/nekodrop/issues/536)) |
-
-### Realtek (PCIe)
-
-| Card | Radio driver | Modes | Status |
-|---|---|---|---|
-| RTL8852CE (`10EC:C852`) | `nekodrop-radio-rtl` (based on winawdl / devourer) | **On demand only** | ✅ Two-way AirDrop user-tested, peak ~24.5 MB/s ([#61](https://github.com/zheznanohana/nekodrop/issues/61)) |
-| RTL8852BE (`10EC:B852` / `B85B`) | `nekodrop-radio-rtl` (based on winawdl / devourer) | **On demand only** | 🧪 Experimental, both ways since v2.8.1; on one `10EC:B852` PC with an iPhone: ~32 MB/s receiving, 36–40 MB/s sending ([#350](https://github.com/zheznanohana/nekodrop/pull/350)). The card's own Bluetooth pauses while a transfer runs |
-| RTL8822CE (`10EC:C822`) | `nekodrop-radio-rtl` (based on winawdl / devourer) | **On demand only** | 🧪 Experimental, built in since v3.0.4; tested both ways with an iPhone on one PC; no frame aggregation yet ([#462](https://github.com/zheznanohana/nekodrop/pull/462)) |
-| RTL8821CE (`10EC:C821`) | `nekodrop-radio-rtl` (based on winawdl / devourer) | **On demand only** | ⚠️ Experimental; firmware boot, 8821C PHY/RF init, RX and pcap verified on one PC; two-way AirDrop with a Mac confirmed by the contributor (#565) |
-| RTL8922AE (`10EC:8922`) | `nekodrop-radio-rtw89` (Linux `rtw89` port) | **On demand only** | 🧪 Experimental, two-way AirDrop tested with an iPhone: sending ~22–27 MB/s, receiving ~33 MB/s. See the [RTL8922AE guide](https://github.com/zheznanohana/nekodrop/blob/main/docs/RTL8922AE.md) |
-| RTL8922AE-VS (`10EC:892B`) | `nekodrop-radio-rtw89` (Linux `rtw89` port) | **On demand only** | 🧪 Experimental, added in v3.3.5 ([#534](https://github.com/zheznanohana/nekodrop/issues/534)) |
-
-### Realtek USB (WinUSB, On demand only)
-
-Supported USB adapters do not use the PCIe register proxy: `nekodrop-radio-rtl.exe --usb <vid>:<pid>` drives them directly via **WinUSB** (administrator rights required, no kernel driver). The adapter is offline while AirDrop is active and is handed back to the Realtek / TP-Link driver afterward.
-
-| Card | USB ID | Modes | Status |
-|---|---|---|---|
-| **RTL8832CU / RTL8852CU** (TP-Link RTL8832CU) | `2357:0150` | **On demand only** (WinUSB) | ✅ **Gold** ([#531](https://github.com/zheznanohana/nekodrop/pull/531)). Stable two-way AirDrop with an iPhone: PC → iPhone peak ~7.6 MB/s, iPhone → PC ~20 MB/s. If a power cycle or replug leaves it in driver-CD mode (`0BDA:1A2B`), nekodrop switches it back to Wi-Fi mode automatically when taking the card |
-| **RTL8821CU** (1T1R, 5 GHz 40 MHz / 2.4 GHz 20 MHz) | `0BDA:C820` (WLAN interface `MI_02`) | **On demand only** (WinUSB) | 🧪 Experimental (since v3.3.5). Measured ~1.5–2.9 MB/s (~2.7–2.9 MB/s at 40 MHz). **Required setup**: you **must disable the adapter's built-in `MI_00` Bluetooth** (otherwise the radio stalls at `polling FW boot`), and pair it with a separate **external BLE adapter supporting the LE peripheral role** for AirDrop discovery and PC → iPhone wake |
-
-### LAN-share-only adapters (no AirDrop)
-
-| Adapter | PCI ID | Notes |
-|---|---|---|
-| Intel Dual Band Wireless-AC 3165 | `8086:3165` | `v3.3.5+` ([#494](https://github.com/zheznanohana/nekodrop/issues/494)): **Does not support AirDrop / AWDL**, but PCs with only this card can install nekodrop to use LAN sharing (Xiaomi HyperOS Share, LocalSend, etc.) over Windows' native Intel Wi-Fi driver without taking over the card (see [AC 3165 notes](https://github.com/zheznanohana/nekodrop/blob/main/docs/XIAOMI-SHARE-3165.md)) |
+| Intel AX201 · Qu/QuZ | 8086:02F0 8086:06F0 8086:34F0 8086:3DF0 8086:4DF0 8086:43F0 8086:A0F0 | Concurrent / On demand | Diamond | Common CNVi, not SoF/HR2.  |
+| Intel AX200 | 8086:2723 | Concurrent / On demand | Diamond | Both concurrent race averages exceed 20 MB/s. TX / RX: 37.82 / 38.99 MB/s. [#1](https://github.com/zheznanohana/nekodrop/issues/1) [#4](https://github.com/zheznanohana/nekodrop/issues/4) |
+| Intel AX210 | 8086:2725 | Concurrent / On demand | Platinum | The leaderboard groups AX210, AX211 and AX411. [#14](https://github.com/zheznanohana/nekodrop/issues/14) [#18](https://github.com/zheznanohana/nekodrop/issues/18) |
+| Intel AX211 · So | 8086:7AF0 8086:7A70 8086:51F0 8086:51F1 8086:54F0 8086:7F70 | Concurrent / On demand | Diamond | Standard GF radio. Check subsystem and RF. [#9](https://github.com/zheznanohana/nekodrop/issues/9) [#133](https://github.com/zheznanohana/nekodrop/issues/133) |
+| Intel AX411 / Killer AX1690 · So | 8086:7AF0 8086:7A70 8086:51F0 8086:51F1 8086:54F0 8086:7F70 | Concurrent / On demand | Platinum | GF4 radio. Family scores are not model scores. [#7](https://github.com/zheznanohana/nekodrop/issues/7) |
+| Intel AX203 / AX211 · Arrow Lake | 8086:7740 | Concurrent / On demand | Platinum | HR / GF; see BE201 for FM boards. [#30](https://github.com/zheznanohana/nekodrop/issues/30) |
+| Intel AC 9560 / 9462 · Qu/QuZ | 8086:02F0 8086:06F0 8086:34F0 8086:3DF0 8086:4DF0 8086:43F0 8086:A0F0 | Concurrent / On demand | Platinum | Supported CNVi platforms only, excluding A370 and 9DF0.  |
+| Intel AX201 · SoF/HR2 | 8086:7AF0 8086:7A70 · 00748086 | Concurrent / On demand | Silver | 00748086 only. Width limits on 44 / 149; no race RX. TX / RX: 54.86 / — MB/s.  |
+| Intel AX211 · Ma | 8086:7E40 | Concurrent / On demand | Silver | Retest cross-channel speeds. #551 and #552 pending. [#246](https://github.com/zheznanohana/nekodrop/issues/246) [#549](https://github.com/zheznanohana/nekodrop/issues/549) [#551](https://github.com/zheznanohana/nekodrop/issues/551) [#552](https://github.com/zheznanohana/nekodrop/issues/552) |
+| Intel AX211 · Bz / GF | 8086:A840 · 00908086 00948086 00988086 009C8086 | Concurrent / On demand | Bronze | Built in. Needs two-way evidence for this variant. [#383](https://github.com/zheznanohana/nekodrop/issues/383) |
+| Intel AX211 · Panther Lake GF | 8086:E440 · 00948086 | Concurrent / On demand | Silver | GF subsystem; two-way test on one PC. [#428](https://github.com/zheznanohana/nekodrop/issues/428) |
+| Intel BE200 | 8086:272B | Concurrent / On demand 🧪 | Silver | Experimental concurrent mode; retest cross-channel startup and recovery. [#438](https://github.com/zheznanohana/nekodrop/issues/438) [#439](https://github.com/zheznanohana/nekodrop/issues/439) [#528](https://github.com/zheznanohana/nekodrop/issues/528) [#617](https://github.com/zheznanohana/nekodrop/issues/617) |
+| Intel BE201 · FM | 8086:A840 8086:7740 | Concurrent / On demand 🧪 | Silver | Exclude AX211 on A840. On 7740: 00E0 / 00E4 / 00E8 / 00EC (8086) only. [#540](https://github.com/zheznanohana/nekodrop/issues/540) [#656](https://github.com/zheznanohana/nekodrop/issues/656) |
+| Intel BE211 · Panther Lake WH | 8086:E440 | Concurrent / On demand 🧪 | Silver | Excludes 00948086. Retest long concurrent sessions. TX / RX: 14.85 / 6.02 MB/s. [#477](https://github.com/zheznanohana/nekodrop/issues/477) [#558](https://github.com/zheznanohana/nekodrop/issues/558) [#572](https://github.com/zheznanohana/nekodrop/issues/572) |
+| MediaTek MT7922 / AMD RZ616 | 14C3:7922 14C3:0616 0B48:7922 | Concurrent / On demand (5 GHz) | Diamond | Some systems report hand-back issues. Keep the OEM driver available. [#387](https://github.com/zheznanohana/nekodrop/issues/387) [#529](https://github.com/zheznanohana/nekodrop/issues/529) [#620](https://github.com/zheznanohana/nekodrop/issues/620) |
+| MediaTek MT7925 / AMD RZ717 | 14C3:7925 14C3:0717 | Concurrent / On demand (5 GHz) | Diamond | MT7925 race values; tier based on prior tests, #547 pending. TX / RX: 40.25 / 14.85 MB/s. [#547](https://github.com/zheznanohana/nekodrop/issues/547) |
+| MediaTek MT7902 | 14C3:7902 | Concurrent / On demand (5 GHz) | Platinum | Concurrent mode requires 5 GHz. [#34](https://github.com/zheznanohana/nekodrop/issues/34) [#47](https://github.com/zheznanohana/nekodrop/issues/47) |
+| MediaTek MT7920 | 14C3:7920 | Concurrent / On demand (5 GHz) | Platinum | Two Acer Nitro two-way tests; 5 GHz concurrency and driver hand-back verified. [#490](https://github.com/zheznanohana/nekodrop/issues/490) [#505](https://github.com/zheznanohana/nekodrop/issues/505) |
+| MediaTek MT7921 / AMD RZ608 | 14C3:7961 14C3:0608 | On demand | Silver | 7961: 41 TX / 49 RX MB/s in #643. Concurrent #644 not merged. [#623](https://github.com/zheznanohana/nekodrop/issues/623) [#643](https://github.com/zheznanohana/nekodrop/issues/643) [#644](https://github.com/zheznanohana/nekodrop/issues/644) |
+| MediaTek MT7927 / AMD RZ738 | 14C3:7927 14C3:6639 14C3:0738 | On demand | Silver | Experimental, one two-way setup.  |
+| Realtek RTL8852CE | 10EC:C852 | On demand | Gold | Two-way on-demand tests.  |
+| Realtek RTL8922AE | 10EC:8922 | On demand | Gold | 22–33 MB/s. Does not include 892B. [#256](https://github.com/zheznanohana/nekodrop/issues/256) |
+| Realtek RTL8922AE-VS | 10EC:892B | On demand | Bronze | Separate ID. Needs two-way and restore tests. [#533](https://github.com/zheznanohana/nekodrop/issues/533) [#534](https://github.com/zheznanohana/nekodrop/issues/534) |
+| Realtek RTL8852BE | 10EC:B852 | On demand | Silver | B852: 32–40 MB/s both ways on one device; confirm B85B separately.  |
+| Realtek RTL8852BE · B85B | 10EC:B85B | On demand | Bronze | Built-in ID. Retest this variant separately.  |
+| Realtek RTL8822CE | 10EC:C822 | On demand | Silver | One two-way setup. More samples needed.  |
+| Realtek RTL8821CE | 10EC:C821 | On demand | Silver | Two-way Mac transfer confirmed on 3.5.0 Stable. [#565](https://github.com/zheznanohana/nekodrop/issues/565) |
+| Realtek RTL8832CU / RTL8852CU · USB | 2357:0150 | On demand · USB | Gold | TP-Link, 200 MB both ways. [#531](https://github.com/zheznanohana/nekodrop/issues/531) |
+| Realtek RTL8821CU · USB | 0BDA:C820 · MI_02 | On demand · USB | Silver | MI_02 only. Disable onboard MI_00 Bluetooth and use an external BLE adapter with peripheral support. [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599) |
+| Realtek RTL8811CU · USB | 0BDA:C811 | On demand · USB | Silver | Wi-Fi only. Photos tested both ways; retest large files. [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
+| Intel AC 9560 · Jefferson Peak | 8086:A370 | On demand | In progress | Community prototype; two-way results, pending merge and regression. [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
+| Intel BE213 | 8086:E340 · 03148086 | Concurrent / On demand 🧪 | In progress | Only 03148086 tested on a community branch. Not merged. [#654](https://github.com/zheznanohana/nekodrop/issues/654) |
+| Realtek ASUS USB-AC58 / RTL8812BU | 0B05:19AA | On demand · USB | In progress | Draft; needs a build and hardware tests. [#574](https://github.com/zheznanohana/nekodrop/issues/574) |
+| AIC AIC8800D80 · USB | A69C:8D81 · MI_02 | On demand · USB | In progress | RX observed. Needs over-air TX confirmation on another device. [#630](https://github.com/zheznanohana/nekodrop/issues/630) |
+| Intel AX211 · 4D40 | 8086:4D40 | — | Not supported | 00948086 is a candidate, not an A840 match. Testers wanted. [#655](https://github.com/zheznanohana/nekodrop/issues/655) |
+| Intel AC 3165 · LAN | 8086:3165 | LAN | Not supported | LAN sharing only, no AWDL. [#494](https://github.com/zheznanohana/nekodrop/issues/494) |
+| Intel AC 9260 / AC 9560 · legacy | 8086:2526 8086:9DF0 | — | Not supported | Legacy platforms, not Qu/QuZ.  |
+| Intel BE211 · Lunar Lake WH | 8086:A840 | — | Not supported | Unported WH combination, not Panther Lake E440.  |
+| Realtek RTL8851BE / RTL8852AE | 10EC:B851 10EC:8852 10EC:A85A | — | Not supported | Not the supported 8852BE / CE. [#624](https://github.com/zheznanohana/nekodrop/issues/624) |
+| MediaTek MT7663 / MT7615 | 14C3:7663 14C3:7615 | — | Not supported | No matching backend yet.  |
+| Qualcomm QCA6390 / WCN6855 / WCN7850 | 17CB:1101 17CB:1103 17CB:1107 | — | Not supported | New backend and MHI / QMI support required.  |
+| Broadcom BCM43xx | 14E4:* | — | Not supported | No compatible user-mode implementation.  |
+<!-- cards:end -->
 
 ## What the table terms mean
 
@@ -83,17 +80,9 @@ Supported USB adapters do not use the PCIe register proxy: `nekodrop-radio-rtl.e
 - If your Wi-Fi is **2.4 GHz only**, Concurrent mode can't connect. nekodrop then says "Running on demand: This Wi-Fi is 2.4 GHz only, and this card joins only 5 GHz beside AirDrop", gives the card back to Windows and runs on demand ([#162](https://github.com/zheznanohana/nekodrop/issues/162)). Fix: turn on your router's 5 GHz band, or just use On demand.
 - On demand is not affected: everyday internet uses the vendor's Windows driver, and 2.4 GHz works normally.
 
-## Cards that don't work
-
-These don't work today:
-
-- **Qualcomm** (WCN6855 / QCNFA765 / WCN7850 and others): not feasible as a user-mode driver today.
-- **Broadcom** (including Broadcom cards in Apple computers): AWDL lives in closed firmware with no open implementation.
-- **Some Intel cards**: BE211 on Lunar Lake / Arrow Lake (`8086:A840` / `8086:7740`, WH radio), the old Intel 9260, and 9560 on 8th/9th-gen platforms (`9DF0` / `A370`).
-- **Other Realtek** (RTL8851BE, RTL8852AE, …) and **other MediaTek** (such as MT7663).
-- **Other USB Wi-Fi adapters and wired Ethernet**: only the two Realtek USB adapters listed above (RTL8832CU, RTL8821CU) are supported today; other USB adapters and wired Ethernet can't run AirDrop ([#144](https://github.com/zheznanohana/nekodrop/issues/144)).
-
 ## Getting a new card supported
+
+Hardware owners can contribute test results without code. See [Card Lab](https://github.com/zheznanohana/nekodrop/blob/main/docs/CARD-LAB.md).
 
 Each chip has to be debugged on real hardware, and the developers can only port cards they have. New cards mostly come from people who own one:
 

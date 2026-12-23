@@ -6,8 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [the compatibility list](https://github.com/zheznanohana/nekodrop/blob/main/docs/COMPATIBILITY.md) first. You can also adapt the card yourself with the `add-wifi-card` skill or the `wifi-card-adapter` agent in this repository ([how](https://github.com/zheznanohana/nekodrop/blob/main/docs/readme/README.en.md#adapt-your-wi-fi-card)).
-        先看[兼容列表](https://github.com/zheznanohana/nekodrop/blob/main/docs/COMPATIBILITY.zh-CN.md)。也可以用仓库里的 `add-wifi-card` 技能或 `wifi-card-adapter` agent 自己适配（[说明](https://github.com/zheznanohana/nekodrop#自助适配网卡)）。
+        No code required. [Offline Card Lab](https://github.com/zheznanohana/nekodrop/blob/main/docs/CARD-LAB.md) · 只提供硬件或测试也欢迎，无需提交代码。
+        Check [the compatibility list](https://github.com/zheznanohana/nekodrop/blob/main/docs/COMPATIBILITY.md) first. You can also adapt the card yourself with the `add-wifi-card` skill or the `wifi-card-adapter` agent in this repository ([how](https://github.com/zheznanohana/nekodrop/blob/main/README.md#adapt-your-wi-fi-card)).
+        先看[兼容列表](https://github.com/zheznanohana/nekodrop/blob/main/docs/COMPATIBILITY.zh-CN.md)。也可以用仓库里的 `add-wifi-card` 技能或 `wifi-card-adapter` agent 自己适配（[说明](https://github.com/zheznanohana/nekodrop/blob/main/docs/readme/README.zh-CN.md#自助适配网卡)）。
   - type: input
     id: hwid
     attributes:

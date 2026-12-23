@@ -89,7 +89,7 @@ Use *Windows Settings → Apps → nekodrop → Uninstall*, or run `uninstall.ps
 | **Take the card on demand** | Native Windows vendor driver at full speed | nekodrop takes the card only when a nearby iPhone opens AirDrop or you send, then hands it right back (card is offline during the transfer) |
 | **AirDrop off / paused** | MT7925 keeps its active nekodrop Wi-Fi connection; other cards return Wi-Fi to Windows | Off |
 
-> Some adapters (Realtek PCIe/USB cards, Intel BE200, MT7921/MT7927) support On-Demand only. See [Card Compatibility](COMPATIBILITY.md) for the full list.
+> Some adapters (Realtek PCIe/USB cards, MT7921/MT7927) support On-Demand only. See [Card Compatibility](COMPATIBILITY.md) for the full list.
 
 ### Supported Wi-Fi Security (Concurrent Mode)
 

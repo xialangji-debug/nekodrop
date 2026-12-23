@@ -1,5 +1,7 @@
 # 无线网卡兼容性列表
 
+[网卡等级与适配进展](https://nekodrop.studiozhe.com/cards/) · [网卡适配工作台](CARD-LAB.md)
+
 [English](COMPATIBILITY.md) · 简体中文 · [返回 README](readme/README.zh-CN.md) · [底层架构与多网卡路线（英文）](HARDWARE.md)
 
 nekodrop 在用户态直接驱动无线网卡芯片，使 Windows 原生运行苹果 AWDL 协议。随着项目从 Intel 扩展至跨品牌多网卡支持，所有网卡族均通过模块化 `CardCatalog` 与 `radio_backend.h` 契约接入：
@@ -31,7 +33,7 @@ nekodrop 在用户态直接驱动无线网卡芯片，使 Windows 原生运行�
 | Intel Wi-Fi 6 AX201（SoF/HR2） | `7AF0` / `7A70`，`SUBSYS_00748086` | `so-a0-hr-b0-68` | 同时连 Wi-Fi / 按需 | 🧪 社区实测双向可用（少见变体，与常见 AX201 不同）；44 和 149 信道自动使用 20 MHz，详见 [AX201-SOF.md](AX201-SOF.md) |
 | **Intel Wi-Fi 6E AX211**（Ma，Meteor Lake CNVi） | `7E40` | linux-firmware `ma-b0-gf-a0-89` + PNVM，MLD | 同时连 Wi-Fi / 按需 | 🧪 **已内置，实验性；在一台真机上与 iPhone 双向 AirDrop 可用**。iPhone 连着非 149 信道的家庭 Wi-Fi 时电脑 → iPhone 约 0.3 MB/s（它在 149 只留 2/16 的 AWDL 时隙），断开 iPhone 的 Wi-Fi 约 4.3 MB/s |
 | Intel `Ma`（其他）/ `SnJ` | `2729` `2726` | — | — | 🚧 规划中 |
-| **Intel Wi-Fi 7 BE200**（`bz`/`gl` 族） | `272B` | API 100，MLD | 仅按需 | 🧪 **已内置，实验性**（[BE200.md](BE200.md)）。有用户与 iPhone 双向传成过文件。发送走 MLD 监听端的 A-MPDU：一台笔记本向 iPhone 发送约 32 MB/s，连续发送也一样（之前约 2–4.5 MB/s）；接收很慢，大文件会中途停住（[#153](../../../issues/153)、[#281](../../../issues/281)、[#295](../../../issues/295)）。「同时」模式会让固件崩溃，已关闭，选了也按「按需」运行 |
+| **Intel Wi-Fi 7 BE200**（`bz`/`gl` 族） | `272B` | API 100，MLD | 同时联网（实验性）/ 按需 | 白银 · 已合入并发与启动修复，需复测不同信道。 [#438](../../../pull/438) [#439](../../../pull/439) [#617](../../../issues/617) |
 | Intel Wi-Fi 6E AX211（Bz，Lunar Lake CNVi） | `A840`（子系统 `009x`） | linux-firmware `bz-b0-gf-a0-100` + PNVM，MLD | 同时联网与按需 | 🧪 实验性，v2.8.7 起支持（[#383](../../../issues/383)） |
 | **Intel Wi-Fi 7 BE201**（`bz`，CNVi） | `A840`；`7740`（子系统 `00E0` `00E4` `00E8` `00EC`） | linux-firmware `bz-b0-fm-c0-100`（内嵌 PNVM），MLD | 同时联网（实验性）与按需 | 🧪 **已内置，实验性；在一台 `A840` 真机上与 iPhone、Mac 双向 AirDrop 可用**（发送约 2–4 MB/s，接收最高约 8 MB/s；MLD 路径还没有 A-MPDU；同时联网先连 Wi-Fi、再创建 AWDL 监听端，但重连需要重启固件（Wi-Fi 和 AirDrop 中断约 13–25 秒），连着 Wi-Fi 时 iPhone 给电脑传大文件会卡住；[BE200.md](BE200.md)）。`7740` 的 FM 子系统（[#347](../../../issues/347)）共用同一固件和启动参数，尚未在 `7740` 真机验证。任一 ID 上的 BE211（WH 射频）需要另外的固件，会被拒绝 |
 | **Intel Wi-Fi 7 BE211**（`sc`，Panther Lake CNVi） | `E440` | linux-firmware `sc-a0-wh-b0-c102`（内嵌 PNVM），MLD | 同时联网（实验性）与按需 | 🧪 **已内置，实验性**（[#477](../../../pull/477)）。与 iPhone 16 Pro 实测：发送峰值 24.6 MB/s、持续 18 MB/s 以上（MLD 路径上的 A-MPDU，VHT80，单流），接收 23.8 MB/s |
@@ -50,11 +52,11 @@ nekodrop 在用户态直接驱动无线网卡芯片，使 Windows 原生运行�
 
 | 网卡 / 系列 | PCI Device ID | 支持模式 | 状态 |
 |---|---|---|---|
-| **Realtek RTL8852CE** | `C852` | 按需接管（原厂驱动照常连 Wi-Fi） | ⚠️ **已内置待实测**（原生内置 `nekodrop-radio-rtl.exe`，基于 [winawdl](https://github.com/raph559/winawdl)/`devourer` 完整 A-MPDU 后端；CI 已编译并通过离线单测，待在 nekodrop 内真机验证；Intel 默认行为 100% 不变） |
+| **Realtek RTL8852CE** | `C852` | 按需接管（原厂驱动照常连 Wi-Fi） | 黄金 · 按需双向实测。 |
 | **Realtek RTL8922AE** | `8922` | 默认按需；另有[同信道并发实验构建](RTL8922AE.md#experimental-concurrent-build) | 🧪 **仅按需模式测速**，已与 iPhone 真机双向验证。启用块确认（Block Ack）后，Windows → iPhone 实测 **22.0–26.8 MB/s**，iPhone → Windows 实测 **33.1 MB/s**。测试版本和配置见 [RTL8922AE 真机测试记录](RTL8922AE.md)。 |
 | **Realtek RTL8852BE** | `B852` `B85B` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8852B PCIe non-V1 AX DMA 与 32-bit `< 4 GiB` DMA）。已在 `10EC:B852` 真机验证拉起、`u2_nicce` 固件启动、信道 149 / 80 MHz 下 RXQ/RPQ DMA 收发闭环与安全交还原厂驱动；同一台电脑与 iPhone 双向 AirDrop 已实测：收约 32 MB/s、发 36–40 MB/s（372 MB 视频，信道 149 / 80 MHz）。传输进行时，这张卡自带的蓝牙会暂停 |
 | **Realtek RTL8822CE** | `C822` | 按需接管（原厂驱动照常连 Wi-Fi） | 🧪 **实验性**（`nekodrop-radio-rtl.exe` / `devourer` 8822C，88xx 环形队列）。已在一台电脑上实测固件启动、与 iPhone 双向 AirDrop、交还 Windows 驱动（[#462](https://github.com/zheznanohana/nekodrop/pull/462)）。还没有帧聚合，速度会低于 RTL8852 系列 |
-| **Realtek RTL8821CE** | `C821` | 仅按需（Windows 保留原生 Wi-Fi） | **实验性**（`nekodrop-radio-rtl.exe` / `devourer` Jaguar2 8821C，88xx 环面）。已在一台电脑上验证固件启动、8821C PHY/RF 校准、信道 40 的 RX 与 pcap 抓包，以及交还 `netrtwlane.inf`。贡献者已实测与 Mac 双向 AirDrop（#565），帧聚合待验证 |
+| **Realtek RTL8821CE** | `C821` | 仅按需（Windows 保留原生 Wi-Fi） | 白银 · Mac 双向已验证，3.5.0 正式版复测通过。 [#565](../../../issues/565) |
 | Realtek RTL8851BE | `B851` | 按需接管 | 🚧 规划中（独立设备 ID；尚未测试） |
 | Realtek RTL8852AE | `8852` | 按需接管 | 🗓️ 规划中 |
 
@@ -66,9 +68,9 @@ USB 路径不经 PCIe 寄存器代理：`nekodrop-radio-rtl.exe --usb <vid>:<pid
 
 | 网卡 / 系列 | USB ID | 支持模式 | 状态 |
 |---|---|---|---|
-| **Realtek RTL8832CU / RTL8852CU**（C8852C die） | `2357:0150`（TP-Link RTL8832CU，`USB\VID_2357&PID_0150`） | 仅按需接管（WinUSB，需管理员，期间不上网） | ✅ **Gold**，已内置（`nekodrop-radio-rtl.exe --usb 2357:0150`）。已与 iPhone 实测双向 AirDrop（200 MB 随机文件、干净电磁环境）：PC→iPhone 峰值约 7.6 MB/s，iPhone→PC 约 20 MB/s。按需双向稳定，传完正常交还 Realtek / TP-Link 原厂驱动；断电重插后若停在驱动光盘模式（`0BDA:1A2B`），取卡时自动切回网卡模式。发送与手机共用 AWDL 跳信道，速度随信道重叠波动 |
-| **Realtek RTL8821CU**（Jaguar2 C8821C，1T1R） | `0BDA:C820`（无线功能接口：`USB\VID_0BDA&PID_C820&MI_02`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 🧪 **实验性**，已内置（`nekodrop-radio-rtl.exe --usb 0bda:c820`）。`scripts/patch-radio-8821cu.py` 启用 `DEVOURER_JAGUAR2_8821C` 并带上 RTL8821CU 拉起修正（DLFW 轮询预算、功率跟踪重调、FastRetune 完成确认）。`awdld` 以单空间流启动，不带 HE80。交还 Wi-Fi 已验证；5 GHz 40 MHz（HT MCS7/40）双向实测约为 20 MHz 的 2 倍吞吐（约 2.7–2.9 MB/s）。**限制：** 速率仍不高；AirDrop 发现（尤其是 PC→iPhone 唤醒）需另配支持 LE 外设角色的外部 BLE 适配器——本卡内置蓝牙无法与 devourer radio 同时工作（启用后 radio 会停在 polling FW boot），且不支持 LE 外设角色；仅按需模式，1T1R。 |
-| **Realtek RTL8811CU**（Jaguar2 C8821C，1T1R，单 Wi-Fi 接口） | `0BDA:C811`（`USB\VID_0BDA&PID_C811`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 🧪 **实验性**，已内置（`nekodrop-radio-rtl.exe --usb 0bda:c811`）。与 RTL8821CU 同一条 8821C 路径；iPhone→PC 已验证（4 个文件，1.0–1.4 MB，约 0.2 MiB/s）；PC→iPhone 未测。 |
+| **Realtek RTL8832CU / RTL8852CU**（C8852C die） | `2357:0150`（TP-Link RTL8832CU，`USB\VID_2357&PID_0150`） | 仅按需接管（WinUSB，需管理员，期间不上网） | 黄金 · TP-Link，200 MB 双向实测。 [#531](../../../issues/531) |
+| **Realtek RTL8821CU**（Jaguar2 C8821C，1T1R） | `0BDA:C820`（无线功能接口：`USB\VID_0BDA&PID_C820&MI_02`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 白银 · 仅 MI_02；需要外置 BLE，注意 MI_00 蓝牙冲突。 [#525](../../../issues/525) [#599](../../../issues/599) |
+| **Realtek RTL8811CU**（Jaguar2 C8821C，1T1R，单 Wi-Fi 接口） | `0BDA:C811`（`USB\VID_0BDA&PID_C811`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 白银 · 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](../../../issues/614) |
 
 ---
 
@@ -78,8 +80,8 @@ USB 路径不经 PCIe 寄存器代理：`nekodrop-radio-rtl.exe --usb <vid>:<pid
 |---|---|---|---|
 | **MediaTek MT7902** | `7902` | 同时连 Wi-Fi（仅 5 GHz）与按需接管 | ⚠️ 用户态 mt76/mt7921 移植（`mtradio/`）。一张卡上双向 AirDrop 实测可用（华硕台式机，`SUBSYS_60401A3B`）：双向 A-MPDU，接收约 15 MB/s，发送约 5 MB/s。同时连 Wi-Fi：固件同一时间只有一个信道，radio 在路由器和 AWDL 之间分时切换（约 3/4 时间在路由器上，AirDrop 传数据时减少；固件选速率并接收路由器的 A-MPDU，实测下载约 3.5 MB/s、上传约 1.3 MB/s，CCMP 在主机侧完成）。2.4 GHz 上需要 ACK 的帧发不出去，因此 Wi-Fi 只连 5 GHz。需要 linux-firmware 的 `WIFI_*_MT7902*`（Windows 驱动自带的那份不认 UNI 命令） |
 | **MediaTek MT7922 / RZ616** | \`7922\` \`0616\` | 5 GHz 同时连 Wi-Fi / 按需 | **Diamond（钻石）**（\`mtkradio\`，\`nekodrop-radio-mtk.exe\`）。RZ616 已实测 5 GHz 并发，AirDrop 发给 iPhone 47.8 MB/s、从 iPhone 接收稳定 41.5 MB/s（[#387](../../../pull/387)，[MT7922.md](MT7922.md)）。需要 linux-firmware 的 \`WIFI_*_MT7922*\`。 |
-| **MediaTek MT7920** | `7920` | 5 GHz 同时连 Wi-Fi / 按需 | 实验性。两台 Acer Nitro（ANV15-52，[#490](../../../pull/490)；ANV15-41，[#505](../../../pull/505)；均为 SUBSYS_64721A3B）完成双向传输。ANV15-41 还实测了 5 GHz 同时上网：接收最高约 29 MB/s，发送 7–15 MB/s |
-| **MediaTek MT7921 / RZ608** | `7961` `0608` | 按需接管 | 🧪 **已内置，实验性**（`mtkradio/`，`nekodrop-radio-mtk.exe`；与 MT7922 共享 Connac2 WFDMA 路径）。一张 `14C3:7961`（`SUBSYS_E0BC17AA`）与 iPad 双向 AirDrop 可用：接收 16–53 MB/s，修复前发送约 0.5 MB/s（[#308](../../../issues/308)）；另一张（`SUBSYS_46821A3B`）能从 iPad 接收（[#376](../../../issues/376)）。在一张 AMD RZ608（`14C3:0608`，`SUBSYS_060814C3`）上，为 `0x7961` 启用硬件 TX BA + A-MSDU 后，PC → 对端发送实测 **23.1 MB/s**（43.8 MB 文件，修复前约 0.9–1.1 MB/s）。这张卡没有开放「同时」模式（[#72](../../../issues/72)），选了也按「按需」运行。需要 linux-firmware 的 `WIFI_*_MT7961*` |
+| **MediaTek MT7920** | `7920` | 5 GHz 同时连 Wi-Fi / 按需 | 铂金 · 两台 Acer Nitro（ANV15-52，[#490](../../../pull/490)；ANV15-41，[#505](../../../pull/505)；均为 SUBSYS_64721A3B）完成双向传输。ANV15-41 还实测了 5 GHz 同时上网：接收最高约 29 MB/s，发送 7–15 MB/s |
+| **MediaTek MT7921 / RZ608** | `7961` `0608` | 按需接管 | 白银 · 7961 实测发 41 / 收 49 MB/s；并发见 #644，尚未合入。 [#643](../../../pull/643) · [#644](../../../pull/644) |
 | **MediaTek MT7925 / AMD RZ717** | `7925` `0717` | 同时连 Wi-Fi（仅 5 GHz）与按需接管 | ✅ **已内置，真机实测可用**（`SUBSYS_60001A3B`，`mtradio/`，`nekodrop-radio-mt.exe --mt7925`）。已在 iPad 上实测双向 AirDrop 与 5 GHz 同时连 Wi-Fi：支持 VHT80 2SS 发送聚合、高吞吐模式（Wi-Fi 6 HE80 接收 + RX A-MSDU + MTU 1500）及跨 5 GHz 双信道时槽跟随（同信道 500 MiB 实测均速约 **37.5 MB/s**、峰值 **52.5 MB/s**，异频 `149 ↔ 48` 约 **20.8 MB/s**，接收约 **27.5 MB/s**）。需要 linux-firmware 的 `WIFI_*_MT7925*` |
 | **MediaTek MT7927 / AMD RZ738**（Wi-Fi 7） | `7927` `6639` `0738` | 按需接管 | 🧪 **已内置，实验性**（`mtradio/`，`nekodrop-radio-mt.exe --mt7927`）：沿用 MT7925 路径，加上 MT7927 的 CBInfra WFSYS 复位、RX 4/6/7 环、预取与 GLO_CFG 设置、DBDC 及 5 GHz 使用 band 1（来自 Linux mt76 `mt7925`，`8d3ae59288f1`）。已在一张卡上（`14C3:7927`，`SUBSYS_E0FE105B`，Windows 11 build 29716，信道 149/80 MHz）实测与 iPhone 双向 AirDrop（接收 11 MB 照片约 9 MB/s），并能干净地还给 MediaTek 驱动。暂不支持同时连 Wi-Fi。需要 linux-firmware 的 `mediatek/mt7927/WIFI_*_MT6639*` |
 

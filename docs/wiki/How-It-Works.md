@@ -78,7 +78,7 @@
 radio 会加载网卡固件，通过用户态 DMA（PCIe / CNVi）或 WinUSB（USB）与网卡交换数据，并在支持的网卡上开两个“接口”：
 
 - **接口 0：AWDL**。监听和发送苹果的 AWDL 帧。AirDrop 一般在信道 6、44 或 149 上。
-- **接口 1：普通 Wi-Fi 客户端**。像普通电脑一样连你的路由器，支持 WPA2（四次握手等）。**只有部分 radio 有这个能力**：Intel（BE200 除外，BE201 / BE211 为实验性）和 MediaTek 的 MT7902 / MT7925 / MT7922 / MT7920 有；所有 Realtek（含 USB）、MT7921、MT7927 和 BE200 目前只能按需运行。
+- **接口 1：普通 Wi-Fi 客户端**。像普通电脑一样连你的路由器，支持 WPA2（四次握手等）。**只有部分 radio 有这个能力**：Intel（BE200 / BE201 / BE211 为实验性）和 MediaTek 的 MT7902 / MT7925 / MT7922 / MT7920 有；所有 Realtek（含 USB）、MT7921、MT7927 和 BE200 同时模式为实验性运行。
 
 服务会读取每张卡的能力清单（`CardCatalog`）：卡不支持同时联网，就自动按需运行；卡的 Wi-Fi 客户端不支持 2.4 GHz（MediaTek 这几张），同时模式就只连路由器的 5 GHz；仅支持局域网互传的网卡（如 Intel AC 3165）则保留 Windows 原厂驱动，不接管网卡也不启用 AirDrop。
 

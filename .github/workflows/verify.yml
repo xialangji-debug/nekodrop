@@ -131,9 +131,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Install Rust stable
         shell: pwsh
@@ -168,9 +165,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         if: ${{ inputs.crates == '' || contains(inputs.crates, 'nekodrop-desktop') }}
@@ -222,9 +216,6 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Install Rust stable
         shell: pwsh

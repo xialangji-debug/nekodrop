@@ -53,9 +53,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -97,9 +94,6 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -166,9 +160,6 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Install Rust stable
         shell: pwsh
@@ -237,9 +228,6 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -338,10 +326,6 @@ jobs:
     if: github.event_name == 'pull_request' || inputs.rtw8922_sta
     runs-on: windows-2025
     steps:
-      - name: Exclude workspace from Windows Defender
-        if: github.event_name == 'pull_request'
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Fetch dependencies (winawdl/devourer sources and WDK)
         shell: pwsh
@@ -369,9 +353,6 @@ jobs:
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Install Rust stable
         shell: pwsh
@@ -409,9 +390,6 @@ jobs:
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Prepare pinned Apple ID helpers
         shell: pwsh
@@ -448,9 +426,6 @@ jobs:
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -499,9 +474,6 @@ jobs:
       SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'test-signing' }}
       SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'github-installer' }}
     steps:
-      - name: Exclude workspace from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Require all three build artifacts
         env:
@@ -623,6 +595,9 @@ jobs:
             build/stage/licenses/airdrop-engine-MIT.txt
             build/stage/licenses/wintun.txt
             build/stage/licenses/winawdl-MIT.txt
+            build/stage/licenses/GPUI.md
+            build/stage/licenses/GPUI-dependencies.csv
+            build/stage/licenses/GPUI-LICENSE-APACHE.txt
       - uses: actions/upload-artifact@v4
         id: upload-unsigned
         with:

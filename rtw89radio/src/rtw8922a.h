@@ -8,6 +8,7 @@
 #include "rtw89_mac_phy.h"
 #include "rtw89_rx.h"
 #ifdef RTW89_EXPERIMENTAL_STA
+#include "rtw_station_awdl.h"
 #include "rtw_station_flow.h"
 #endif
 #include "dma.h"
@@ -121,6 +122,12 @@ public:
         return rtw89::StationFlow::aggregate_blocked(tx_[0].releases, tx_ba_window_);
     }
     uint16_t awdl_ba_limit() const { return tx_ba_window_; }
+    bool hold_aggregate(const awdl_sched::PeerSchedule* schedule, uint64_t now) {
+        admission_ = drain_.admit(schedule, now);
+        return admission_.phase == rtw89::AwdlDrain::Phase::Hold;
+    }
+    const rtw89::AwdlDrain& awdl_drain() const { return drain_; }
+    const rtw89::AwdlRateProbe& awdl_probe() const { return probe_; }
 #endif
     explicit Rtw8922a(Logger logger);
     ~Rtw8922a();
@@ -140,7 +147,8 @@ public:
                  const C2hHandler& c2h = {});
     bool poll_raw(const RawRxHandler& on_raw, std::string& error);
     bool poll_tx(const C2hHandler& c2h, std::string& error);
-    bool note_awdl_peer_rates(const rtw89::MacAddress& peer, bool ht_rates, uint8_t vht_streams,
+    bool note_awdl_peer_rates(const rtw89::MacAddress& peer, bool ht_rates,
+                             const std::optional<rtw89::VhtRxCapabilities>& vht,
                              uint8_t ampdu_density = 0);
     bool begin_tx_ba(const rtw89::MacAddress& peer, uint16_t window, std::string& error);
     bool end_tx_ba(std::string& error);
@@ -168,6 +176,9 @@ private:
 #ifdef RTW89_EXPERIMENTAL_STA
     friend class RtwStation;
     RawRxHandler station_rx_;
+    rtw89::AwdlDrain drain_;
+    rtw89::AwdlDrain::Slot admission_;
+    rtw89::AwdlRateProbe probe_;
 #endif
     static constexpr uint16_t ring_size = rtw89::TxReleaseTracker::ring_size;
     static constexpr size_t txwd_slot_stride = 128;
@@ -187,6 +198,9 @@ private:
             bool vht = false;
             bool ampdu = false;
             bool amsdu = false;
+#ifdef RTW89_EXPERIMENTAL_STA
+            rtw89::AwdlRateProbe::Ticket ticket{};
+#endif
         };
         uint8_t ch_dma = 0;
         uint32_t count_reg = 0;
@@ -207,6 +221,10 @@ private:
         bool ht_rates = false;
         uint8_t vht_streams = 0;
         uint8_t ampdu_density = 0;
+#ifdef RTW89_EXPERIMENTAL_STA
+        uint8_t dual_mcs = 0;
+        uint64_t vht_at = 0;
+#endif
     };
 
     void log(const std::string& message);

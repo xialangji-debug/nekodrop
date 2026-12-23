@@ -28,6 +28,14 @@ struct VhtRxCapabilities {
     // RTL8922AE has two receive chains; this is the contiguous supported prefix
     // of the peer map, capped to those two local streams.
     uint8_t rx_spatial_streams = 0;
+
+    // Neither the peer's TX rate nor the number of streams establishes
+    // whether both receive streams support VHT MCS 8.
+    constexpr uint8_t dual_rx_mcs() const {
+        const unsigned a = rx_mcs_map & 3u, b = (rx_mcs_map >> 2) & 3u;
+        if (rx_spatial_streams != 2 || a == 3 || b == 3) return 0;
+        return static_cast<uint8_t>(7 + (a < b ? a : b));
+    }
 };
 
 std::optional<VhtRxCapabilities> awdl_vht_rx_capabilities(std::span<const uint8_t> frame);

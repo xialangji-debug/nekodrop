@@ -22,6 +22,26 @@ class Lab(unittest.TestCase):
                 for name in result.get("inspect", []):
                     self.assertTrue((lab.ROOT/name).is_file(), name)
 
+    def test_fixed_station_tuning_is_optional_numeric_and_isolated(self):
+        sample = ("radio: rtw8922-tune: rx_mcs_peak=9 m7_bytes=51 m8_bytes=30 "
+                  "m8_tx=12 m8_ack=10 m8_fail=2 probes=1 promoted=0 backoff=1 slower=0 "
+                  "leave_fail=3 return_fail=0 middle_fail=1 unknown_fail=1 fail_run=3 depth=60 "
+                  "drains=1 lead_us=2000 he80_rx=13 he80_retry=1\n")
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder)/"radio.log"
+            text = sample + "rtw8922-sta: start\nrtw8922-sta: he-start\n" + sample
+            for bad in ["-1", "18446744073709551616", "7 private", "1.0"]:
+                text += sample.replace("he80_rx=13", "he80_rx=" + bad)
+            text += "rtw8922-sta: handback\n" + sample.replace("he80_rx=13", "he80_rx=99")
+            log.write_text(text)
+            state = lab.progress(log)
+            self.assertEqual(state["rtw8922_tune"]["he80_rx"], 13)
+            self.assertEqual(state["rtw8922_tune"]["m8_ack"], 10)
+            self.assertEqual(state["rtw8922_sta"], ["start", "he-start", "handback"])
+            self.assertNotIn("private", json.dumps(state))
+            log.write_text(text + "rtw8922-sta: start\n")
+            self.assertNotIn("rtw8922_tune", lab.progress(log))
+
     def test_fixed_station_flow_is_numeric_bounded_and_scoped_to_a_launch(self):
         # Keep a literal sample so a producer/parser schema mismatch is visible.
         sample = ("2026-01-01 11:22:33 radio: rtw8922-flow: rx_data=120 rx_ba=110 reordered=3 "

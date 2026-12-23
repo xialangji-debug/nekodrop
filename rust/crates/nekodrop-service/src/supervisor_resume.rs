@@ -63,6 +63,7 @@ impl Reentry {
             || !s.awdl_attached || s.wifi != "connected" || !s.rt.confirmed
             || s.rt.failures != 0 || s.rt.fixed.missing || s.rt.fixed.gateway.waiting()
             || s.rt.fixed.awdl.waiting() || s.rt.fixed.verify_resume_by.is_some()
+            || s.rt.fixed.attach_by.is_some() || s.rt.fixed.he80_request.is_some()
             || s.rt.user_off || s.rt.manual || s.rt.hold || s.config.paused_after_quit
             || s.config.card_off_bus || s.trial.is_some()
         {

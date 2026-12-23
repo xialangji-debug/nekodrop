@@ -525,7 +525,7 @@ impl Supervisor {
         Ok(())
     }
     pub(super) fn start_awdl(&self) -> Result<()> {
-        let (ch, he, single, stable, no_rotation, g) = {
+        let (ch, phy, single, stable, no_rotation, g) = {
             let s = self.lock();
             // A concurrent BE200 or BE201 listener cannot change its MAC without a firmware restart.
             let no_rotation = s.rt.station
@@ -533,16 +533,26 @@ impl Supervisor {
                     use crate::card_catalog::{is_be200, is_be201};
                     is_be200(&c.profile) || is_be201(&c.profile)
                 });
+            let phy = if !s.rt.he {
+                AwdlPhy::Standard
+            } else if s.fixed_station_active() {
+                if !s.rt.fixed.he80_ready || !matches!(s.channel, 44 | 149) {
+                    return Err("RTL8922AE HE80 RX is not ready".into());
+                }
+                AwdlPhy::FixedHe80Rx
+            } else {
+                AwdlPhy::HighThroughput
+            };
             (
                 s.channel,
-                s.rt.he,
+                phy,
                 s.traits().single_stream,
                 s.config.stable_awdl_address,
                 no_rotation,
                 s.rt.generation,
             )
         };
-        self.hw.awdl(ch, he, single, stable, no_rotation, g)
+        self.hw.awdl(ch, phy, single, stable, no_rotation, g)
     }
     pub(super) fn switch(&self, epoch: u64, resume: bool, now: Instant) {
         let (id, traits, version, attached) = {

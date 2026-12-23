@@ -347,6 +347,13 @@ pub fn probe_awdld_high_throughput(exe: &Path) -> bool {
     takes
 }
 
+/// Probe the RX-only switch before touching a working AWDL child. Unlike
+/// the historical combined probe, missing/empty output is not sufficient.
+pub fn probe_awdld_he80_rx(exe: &Path) -> bool {
+    run_awdld_probe(exe, &["-H", "-Z"], AWDLD_PROBE_TIMEOUT)
+        .is_some_and(|usage| usage.contains("[-H]") && !usage.contains("option -- H"))
+}
+
 /// An older or independently built awdld may not support the rotation opt-out.
 pub fn probe_awdld_no_rotation(exe: &Path) -> bool {
     run_awdld_probe(exe, &["-R", "-Z"], AWDLD_PROBE_TIMEOUT)
@@ -696,6 +703,7 @@ mod tests {
     fn awdld_probe_missing_executable_defaults_to_true() {
         let missing = Path::new(r"Z:\nonexistent\nekodrop\awdld_does_not_exist.exe");
         assert!(probe_awdld_high_throughput_uncached(missing));
+        assert!(!probe_awdld_he80_rx(missing));
         assert!(probe_awdld_fixed_address_uncached(missing));
     }
 

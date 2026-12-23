@@ -472,6 +472,8 @@
   "set.coexPlan.short": "Apple-style time sharing when nekodrop's Wi-Fi is on another channel than AirDrop.",
   "set.highThroughput": "High-throughput mode (HE80 / RTL8821CU VHT MCS9)",
   "set.highThroughput.short": "Enable Wi-Fi 6 (HE80) capability, RX A-MSDU aggregation on 5 GHz 80 MHz, and raise awdl0 MTU to 1500 (AX200+/MT7922/MT7925); RTL8821CU uses 5 GHz 40 MHz VHT1SS MCS9 instead. Turn off if transfers stall.",
+  "set.rtw8922He80": "HE80 reception (RTL8922AE)",
+  "set.rtw8922He80.short": "Available on a stable 80 MHz concurrent link. This session only; MTU stays unchanged. Switch between transfers as this restarts AirDrop.",
   "set.dataPlaneAccel": "Experimental data-plane acceleration (off by default)",
   "set.dataPlaneAccel.short": "Multi-connection: about 20–45 Mbps when off, 150–190 Mbps when on (about 200 Mbps at 40 connections); single-connection throughput is unchanged. The cost is 10–20 ms jitter and CPU use, and some cards may see link drops; AirDrop restarts for a few seconds after enabling. Intended for AX200; turn it off if anything misbehaves.",
   "set.stationWifi6": "Experimental Wi-Fi 6 internet (off by default)",

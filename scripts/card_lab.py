@@ -178,6 +178,8 @@ FIXED_MARKERS = {
     "awdl-exit", "awdl-timeout", "radio-exit", "start-timeout",
     "association-timeout", "unsupported", "other-fault", "resume", "handback",
     "native-ready", "resume-confirmed", "resume-timeout", "resume-cancelled",
+    "he-start", "vht-start", "phy-attached", "he-unavailable", "he-fallback",
+    "phy-busy", "phy-stop-failed",
 }
 FIXED_LINE = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?rtw8922-sta: ([a-z-]+)")
 FLOW_KEYS = (
@@ -189,6 +191,10 @@ PERF_KEYS = (
     "slide_ready resync shm_rx_drop crc icv rx_rate tx_rate vht rx_ba_bytes tx_ba_bytes "
     "rx_retry ba_limit preflight peer_us full_us slots_valid slots_here"
 ).split()
+TUNE_KEYS = (
+    "rx_mcs_peak m7_bytes m8_bytes m8_tx m8_ack m8_fail probes promoted backoff slower "
+    "leave_fail return_fail middle_fail unknown_fail fail_run depth drains lead_us he80_rx he80_retry"
+).split()
 
 
 def counter_line(kind, keys):
@@ -198,6 +204,7 @@ def counter_line(kind, keys):
 
 FLOW_LINE = counter_line("flow", FLOW_KEYS)
 PERF_LINE = counter_line("perf", PERF_KEYS)
+TUNE_LINE = counter_line("tune", TUNE_KEYS)
 
 
 def progress(path):
@@ -212,6 +219,7 @@ def progress(path):
                 if marker[1] == "start":
                     state.pop("rtw8922_flow", None)
                     state.pop("rtw8922_perf", None)
+                    state.pop("rtw8922_tune", None)
                     station_active = True
                     handback = False
                     state.update(firmware_alive=False, channel=None, awdl_rx=False, rtw8922_sta=[])
@@ -222,9 +230,11 @@ def progress(path):
                 events.append(marker[1])
                 del events[:-16]
                 continue
-            if "rtw8922-flow:" in line or "rtw8922-perf:" in line:
+            if "rtw8922-flow:" in line or "rtw8922-perf:" in line or "rtw8922-tune:" in line:
                 if "rtw8922-flow:" in line:
                     key, pattern, fields = "rtw8922_flow", FLOW_LINE, FLOW_KEYS
+                elif "rtw8922-tune:" in line:
+                    key, pattern, fields = "rtw8922_tune", TUNE_LINE, TUNE_KEYS
                 else:
                     key, pattern, fields = "rtw8922_perf", PERF_LINE, PERF_KEYS
                 sample = pattern.fullmatch(line.rstrip("\r\n"))

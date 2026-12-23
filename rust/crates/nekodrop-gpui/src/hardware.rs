@@ -16,6 +16,19 @@ const CHANNELS: [u64; 4] = [0, 6, 44, 149];
 mod tests {
     use super::{json, Options, CHANNELS, FLAGS};
     #[test]
+    fn fixed_he80_uses_the_standard_command_with_a_scoped_description() {
+        let mut frame = json!({"fixedStation":true,"effectiveMode":"concurrent",
+            "supportedOptions":["highThroughput"],"highThroughput":false});
+        assert_eq!(super::flag_label(&frame, "highThroughput"), "rtw8922He80");
+        let mut form = Options::default();
+        form.stage(&frame, &json!({"highThroughput":true}));
+        assert_eq!(form.commands(&frame).unwrap(), [json!({"do":"high-throughput","on":true})]);
+        frame["supportedOptions"] = json!([]);
+        assert!(form.commands(&frame).is_err());
+        frame["effectiveMode"] = json!("on-demand");
+        assert_eq!(super::flag_label(&frame, "highThroughput"), "highThroughput");
+    }
+    #[test]
     fn width_choices_and_card_change() {
         let mut form = Options::default();
         assert!(super::choices(&json!({}), 3).is_empty());
@@ -138,6 +151,13 @@ fn supported(frame: &Value, key: &str) -> bool {
 }
 fn current(frame: &Value, i: usize) -> bool {
     frame[FLAGS[i].0] == true
+}
+fn flag_label<'a>(frame: &Value, key: &'a str) -> &'a str {
+    if key == "highThroughput" && frame["fixedStation"] == true && frame["effectiveMode"] == "concurrent" {
+        "rtw8922He80"
+    } else {
+        key
+    }
 }
 fn channel(frame: &Value) -> u64 {
     frame["pinChannel"].as_u64().unwrap_or_default()
@@ -581,8 +601,9 @@ impl Ui {
         }
         for (i, (key, _)) in FLAGS.iter().enumerate() {
             let enabled = supported(frame, key);
-            let title = L::t(&format!("set.{key}"));
-            let hint = forms::wrap_hint(cx, L::t(&format!("set.{key}.short")), 432.);
+            let label = flag_label(frame, key);
+            let title = L::t(&format!("set.{label}"));
+            let hint = forms::wrap_hint(cx, L::t(&format!("set.{label}.short")), 432.);
             let lines = wrapped_height(cx, &hint, 432., 12.).max(17.) * 16. / 17.;
             let height = lines + 24.;
             let on = options.flags[i].unwrap_or_else(|| current(frame, i));

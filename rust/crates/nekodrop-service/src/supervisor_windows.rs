@@ -442,11 +442,16 @@ impl HardwareBackend for WindowsHardwareBackend {
             })
         }
     }
-    fn awdl(&self, ch: i32, he: bool, single: bool, stable: bool, no_rotation: bool, g: u64) -> Result<()> {
+    fn supports_he80_rx(&self) -> bool {
+        runner::probe_awdld_he80_rx(&self.root.join("awdl/awdld.exe"))
+    }
+    fn awdl(&self, ch: i32, phy: AwdlPhy, single: bool, stable: bool, no_rotation: bool, g: u64) -> Result<()> {
         let exe = self.root.join("awdl/awdld.exe");
         let mut args = vec!["-c".into(), ch.to_string()];
-        if he && runner::probe_awdld_high_throughput(&exe) {
-            args.extend(["-H".into(), "-M".into(), "1500".into()])
+        if phy == AwdlPhy::FixedHe80Rx
+            || (phy == AwdlPhy::HighThroughput && runner::probe_awdld_high_throughput(&exe))
+        {
+            args.extend(phy.flags().iter().map(|v| (*v).to_owned()));
         }
         if single {
             args.extend(["-s".into(), "1".into()])

@@ -407,6 +407,8 @@
   "set.coexPlan.short": "Appleスタイルの時間共有は、NekodropのWi-FiがAirDrop以外のチャンネルにあります。",
   "set.highThroughput": "高パワーモード(Wi-Fi 6 HE80 + MTU 1500)",
   "set.highThroughput.short": "Wi-Fi 6 (HE80) 容量、RX A-MSDU 集合 5 GHz 80 MHz、および awdl0 MTU を 1500 (AX200+/MT7922/MT7925 の場合; 転送が停止した場合、オフ) にアップします。",
+  "set.rtw8922He80": "HE80 受信（RTL8922AE）",
+  "set.rtw8922He80.short": "80 MHz の同時接続が安定すると利用できます。今回のセッションのみ有効で、MTU は変わりません。切り替えると AirDrop が再起動するため、転送中は操作しないでください。",
   "set.dataPlaneAccel": "実験データスケジュール加速(デフォルトによるオフ)",
   "set.dataPlaneAccel.short": "複数の接続:オフ時に約20～45Mbps、オフ時に150～190Mbps(40接続で約200Mbps)、単一接続の通路は変わらない。コストは10～20msのジッターとCPUの使用であり、いくつかのカードはリンクが落ちるのを見ることができます。",
   "set.stationWifi6": "実験的なWi-Fi 6インターネット(デフォルトでオフ)",

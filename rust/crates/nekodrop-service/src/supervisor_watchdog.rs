@@ -413,6 +413,11 @@ impl Supervisor {
         let mut s = self.lock();
         let mut save = false;
         let mut changed = false;
+        if matches!(line.trim(), "rtw8922-he80: rx-ready" | "radio: rtw8922-he80: rx-ready")
+            && s.fixed_station_active()
+        {
+            s.rt.fixed.he80_ready = true;
+        }
         match v["event"].as_str() {
             Some("bss") => {
                 if let Some(ap) =
@@ -490,6 +495,10 @@ impl Supervisor {
                 }
                 Client { attached } => {
                     s.awdl_attached = *attached;
+                    if *attached && s.rt.fixed.attach_by.is_some_and(|deadline| now < deadline) {
+                        s.rt.fixed.attach_by = None;
+                        s.note("rtw8922-sta: phy-attached");
+                    }
                     if *attached && s.fixed_station_active() && s.rt.fixed.awdl.waiting()
                         && !s.rt.fixed.awdl.expired(now, seconds(15))
                     {
@@ -659,6 +668,64 @@ impl Supervisor {
             }
         }));
     }
+    // A PHY advertisement is an awdld-only change. Keep the radio, TAP,
+    // station identity and gateway evidence live. A new pipe attachment is
+    // mandatory; on failure give the baseline child exactly one chance.
+    fn apply_fixed_he80(&self, now: Instant) {
+        let (epoch, traits, enable) = {
+            let mut s = self.lock();
+            let request = s.rt.fixed.he80_request.take();
+            let expired = s.rt.fixed.attach_by.is_some_and(|until| now >= until);
+            if !s.fixed_station_active() || !s.rt.wanted || s.rt.pending.is_some()
+                || s.rt.woke.is_some() || s.rt.retry_at.is_some()
+            {
+                return;
+            }
+            let enable = if expired {
+                s.rt.fixed.attach_by = None;
+                if !s.rt.he {
+                    s.fault("RTL8922AE AWDL reconnect timed out".into(), now);
+                    return;
+                }
+                s.note("rtw8922-sta: he-fallback");
+                false
+            } else {
+                let Some(enable) = request else { return };
+                if !s.fixed_he80_ready() || age(now, s.last_data) < seconds(5) {
+                    s.note("rtw8922-sta: phy-busy");
+                    return;
+                }
+                enable
+            };
+            (s.rt.epoch, s.traits(), enable)
+        };
+        if enable && !self.hw.supports_he80_rx() {
+            let mut s = self.lock();
+            if s.rt.epoch == epoch {
+                s.rt.fixed.he80_ready = false;
+                s.note("rtw8922-sta: he-unavailable");
+            }
+            return;
+        }
+        if !self.hw.alive(true) || !self.hw.alive(false) || self.lock().rt.epoch != epoch {
+            return;
+        }
+        let stopped = self.hw.stop(traits, true);
+        let mut s = self.lock();
+        if s.rt.epoch != epoch { return; }
+        if !stopped {
+            s.note("rtw8922-sta: phy-stop-failed");
+            return;
+        }
+        s.rt.he = enable;
+        s.rt.awdl_started = false;
+        s.awdl_attached = false;
+        s.rt.fixed.attach_by = Some(now + seconds(15));
+        s.rt.awdl_data = None;
+        s.rt.unicast = None;
+        s.note(if enable { "rtw8922-sta: he-start" } else { "rtw8922-sta: vht-start" });
+    }
+
     pub fn tick(&self, now: Instant) {
         {
             let mut s = self.lock();
@@ -709,6 +776,7 @@ impl Supervisor {
                 self.repair_awdl_ipv6();
             }
         }
+        self.apply_fixed_he80(now);
         let (need, check) = {
             let s = self.lock();
             (
@@ -754,6 +822,11 @@ impl Supervisor {
                 && !s.rt.fixed.gateway.waiting()
             {
                 s.rt.fixed.awdl = Repair::Waiting(now);
+                if s.rt.he {
+                    s.rt.he = false;
+                    s.note("rtw8922-sta: he-fallback");
+                }
+                s.rt.fixed.attach_by = None;
                 s.awdl_attached = false;
                 s.note("rtw8922-sta: awdl-restart");
                 true
@@ -762,7 +835,17 @@ impl Supervisor {
             }
         };
         if start {
-            match self.start_awdl() {
+            let mut result = self.start_awdl();
+            if result.is_err() {
+                let mut s = self.lock();
+                if s.fixed_station_active() && s.rt.he && s.rt.wanted && s.rt.pending.is_none() {
+                    s.rt.he = false;
+                    s.note("rtw8922-sta: he-fallback");
+                    drop(s);
+                    result = self.start_awdl();
+                }
+            }
+            match result {
                 Ok(()) => {
                     self.lock().rt.awdl_started = true;
                     awdl = true

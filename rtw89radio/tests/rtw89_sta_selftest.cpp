@@ -616,6 +616,7 @@ void common_station(uint8_t primary, uint8_t center) {
     l.released(2);
 }
 } // namespace
+void test_awdl_tuning();
 int main() {
     try {
         identities(); std::cout << "PASS firmware identity and descriptor layout\n";
@@ -628,6 +629,8 @@ int main() {
         std::cout << "PASS RX window slide, 32 holes in one deadline and independent younger frames\n";
         std::cout << "PASS synthetic RX, 16 delayed frames: 1008 vs 1024 unique of 1024\n";
         aggregate_pressure(); std::cout << "PASS aggregate preflight, both release orders and poll wait accounting\n";
+        test_awdl_tuning();
+        std::cout << "PASS AWDL VHT maps, bounded MCS8 probes, adaptive exit drain and HE80 RX\n";
         station_window(); std::cout << "PASS shared ring pressure, rate feedback isolation and failed kick\n";
         common_station(44,42);
         common_station(149,155);

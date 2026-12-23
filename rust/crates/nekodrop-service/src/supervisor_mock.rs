@@ -25,6 +25,8 @@ struct Sim {
     wrong_tap: bool,
     fail_firmware: bool,
     fail_radio: bool,
+    fail_he80: bool,
+    no_he80: bool,
     fail_backup: bool,
     #[cfg(test)]
     after_backup: Option<fn(&mut Sim)>,
@@ -301,7 +303,14 @@ impl HardwareBackend for MockHardwareBackend {
         m.generation = g;
         Ok(())
     }
-    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, no_rotation: bool, _: u64) -> Result<()> {
+    fn supports_he80_rx(&self) -> bool { !self.state().no_he80 }
+    fn awdl(&self, _: i32, phy: AwdlPhy, _: bool, _: bool, no_rotation: bool, _: u64) -> Result<()> {
+        if phy == AwdlPhy::FixedHe80Rx {
+            self.record("awdld -H");
+            if self.state().fail_he80 {
+                return Err("unsupported HE80".into());
+            }
+        }
         if no_rotation {
             self.record("awdld -R");
         }
@@ -1188,6 +1197,112 @@ mod rtw8922_tests {
         assert!(!m.proxy && !m.radio && !m.awdl);
         for op in ["radio", "rejoin", "release", "vendor"] {
             assert_eq!(m.ops.iter().filter(|v| *v == op).count(), 1, "{op}");
+        }
+    }
+
+    #[test]
+    fn fixed_he80_requires_wide_live_radio_and_a_separate_opt_in() {
+        assert!(AwdlPhy::Standard.flags().is_empty());
+        assert_eq!(AwdlPhy::HighThroughput.flags(), &["-H", "-M", "1500"]);
+        assert_eq!(AwdlPhy::FixedHe80Rx.flags(), &["-H"]);
+        for width in [0, 20, 40, 80] {
+            let (s, h, t) = menu(44);
+            if width != 0 {
+                let id = s.snapshot()["hardwareId"].as_str().unwrap().to_owned();
+                s.lock().config.channel_widths.insert(id, width);
+            }
+            select(&s, &h, t, 44);
+            let toggle = json!({"do":"high-throughput","on":true});
+            h.line("other: radio: rtw8922-he80: rx-ready");
+            s.tick(t + sec(21));
+            s.dispatch(1, &toggle, t + sec(22));
+            s.tick(t + sec(22));
+            assert_eq!(s.snapshot()["highThroughput"], false);
+            h.line("radio: rtw8922-he80: rx-ready");
+            s.tick(t + sec(23));
+            assert_eq!(s.snapshot()["highThroughput"], false);
+            s.dispatch(1, &toggle, t + sec(24));
+            s.tick(t + sec(24));
+            let wide = width == 0 || width == 80;
+            assert_eq!(s.snapshot()["highThroughput"], wide);
+            assert_eq!(h.state().ops.iter().any(|v| v == "awdld -H"), wide);
+            assert_eq!(h.state().ops.iter().filter(|v| *v == "radio").count(), 1);
+        }
+    }
+
+    #[test]
+    fn fixed_he80_switches_only_awdld_and_never_persists() {
+        for ch in [44, 149] {
+            let (s, h, t) = menu(ch);
+            if ch == 149 { s.lock().config.pin_channel = ch; }
+            s.lock().config.high_throughput = false;
+            select(&s, &h, t, ch);
+            h.line("radio: rtw8922-he80: rx-ready");
+            s.tick(t + sec(21));
+            for (dt, on) in [(22, true), (31, false)] {
+                let now = t + sec(dt);
+                assert!(s.lock().fixed_he80_ready());
+                s.dispatch(1, &json!({"do":"high-throughput","on":on}), now);
+                s.tick(now);
+                assert!(!s.lock().awdl_attached);
+                assert_eq!(s.snapshot()["highThroughput"], on);
+                assert!(!s.lock().config.high_throughput);
+                assert!(!s.lock().launch_config().station_wifi6);
+                h.line("client gone");
+                h.line("client connected (shm=1)");
+                s.tick(now + sec(1));
+                assert!(s.lock().awdl_attached);
+                assert!(s.lock().rt.fixed.awdl == Repair::Available);
+                assert!(s.lock().rt.fixed.attach_by.is_none());
+                assert_eq!(s.snapshot()["wifi"], "connected");
+            }
+            h.ordered(&["radio", "awdld", "stop-awdl", "awdld -H", "awdld", "stop-awdl", "awdld"]);
+            let m = h.state();
+            assert_eq!(m.ops.iter().filter(|v| *v == "radio").count(), 1);
+            assert_eq!(m.ops.iter().filter(|v| *v == "awdld -H").count(), 1);
+            assert!(!m.ops.iter().any(|v| matches!(v.as_str(), "kill" | "release" | "vendor")));
+        }
+    }
+
+    #[test]
+    fn fixed_he80_recovers_once_in_vht_or_leaves_the_station_untouched() {
+        for failure in ["unsupported", "launch", "exit", "timeout", "busy", "cancel"] {
+            let (s, h, t) = menu(44);
+            select(&s, &h, t, 44);
+            h.line("radio: rtw8922-he80: rx-ready");
+            s.tick(t + sec(21));
+            h.state().no_he80 = failure == "unsupported";
+            h.state().fail_he80 = failure == "launch";
+            if failure == "busy" { s.lock().last_data = t + sec(21); }
+            let toggle = json!({"do":"high-throughput","on":true});
+            s.dispatch(1, &toggle, t + sec(22));
+            if failure == "cancel" {
+                s.dispatch(1, &json!({"do":"mode","mode":"off"}), t + sec(22));
+                s.tick(t + sec(22));
+                assert!(!h.state().ops.iter().any(|v| v == "awdld -H"));
+                assert!(!h.state().proxy);
+                continue;
+            }
+            s.tick(t + sec(22));
+            if failure == "exit" {
+                h.state().awdl = false;
+                s.tick(t + sec(23));
+            } else if failure == "timeout" {
+                s.tick(t + sec(37));
+            }
+            assert_eq!(s.snapshot()["highThroughput"], false, "{failure}");
+            assert_eq!(s.snapshot()["wifi"], "connected");
+            assert!(h.state().awdl);
+            if matches!(failure, "unsupported" | "busy") {
+                assert!(!h.state().ops.iter().any(|v| v == "stop-awdl"));
+            } else {
+                assert!(!s.lock().awdl_attached);
+                h.line("client connected");
+                s.tick(t + sec(if failure == "timeout" { 38 } else { 24 }));
+                assert!(s.lock().awdl_attached);
+                assert_eq!(h.state().ops.iter().filter(|v| *v == "awdld -H").count(), 1);
+            }
+            assert_eq!(h.state().ops.iter().filter(|v| *v == "radio").count(), 1);
         }
     }
 

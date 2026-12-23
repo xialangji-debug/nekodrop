@@ -407,6 +407,8 @@
   "set.coexPlan.short": "nekodrop 連的 Wi-Fi 和 AirDrop 不在同一頻道時，按蘋果的方式分時。",
   "set.highThroughput": "高吞吐模式（Wi-Fi 6 HE80 + MTU 1500）",
   "set.highThroughput.short": "在 5 GHz 80 MHz 下啟用 Wi-Fi 6 (HE80) 能力、RX A-MSDU 聚合，並將 awdl0 MTU 提至 1500（適合 AX200+/MT7922/MT7925；如出現斷流請關閉）。",
+  "set.rtw8922He80": "HE80 接收（RTL8922AE）",
+  "set.rtw8922He80.short": "80 MHz 並行連線穩定後可用，僅本次生效，MTU 不變。切換會重新啟動 AirDrop，請在沒有傳輸時操作。",
   "set.dataPlaneAccel": "實驗性資料面加速（預設關閉）",
   "set.dataPlaneAccel.short": "多連線：關閉時約 20–45 Mbps，開啟後 150–190 Mbps（40 併發約 200 Mbps），單連線吞吐不變。代價是 10–20 ms 抖動與 CPU 佔用，個別網路介面卡可能有斷流風險；開啟後 AirDrop 會重新啟動數秒。適合 AX200，異常請關閉。",
   "set.stationWifi6": "實驗性 Wi-Fi 6 上網（預設關閉）",

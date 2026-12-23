@@ -839,7 +839,16 @@ bool Rtw8922a::release_tx_rpp(const rtw89::RppInfo& rpp) {
         tx_stats_.bulk_vht_acked += bulk.vht && rpp.tx_status == 0;
         tx_stats_.ampdu_acked += bulk.ampdu && rpp.tx_status == 0;
         const auto previous_rate = bulk_rate_.rate();
-        bulk_rate_.note(bulk.generation, rpp.tx_status == 0);
+        bool train_base = true;
+#ifdef RTW89_EXPERIMENTAL_STA
+        if (bulk.ticket.rate) {
+            const auto now = rtw89::station_time_us();
+            drain_.released(bulk.ticket.slot, rpp.tx_status == 0, rpp.tx_status == 1, now);
+            train_base = !probe_.released(bulk.ticket, rpp.tx_status == 0, now,
+                                          bulk.generation == bulk_rate_.generation());
+        }
+#endif
+        if (train_base) bulk_rate_.note(bulk.generation, rpp.tx_status == 0);
         tx_stats_.bulk_current_rate = bulk_rate_.rate();
         tx_stats_.bulk_rate_upshifts += bulk_rate_.rate() > previous_rate;
         tx_stats_.bulk_rate_fallbacks += bulk_rate_.rate() < previous_rate;
@@ -854,21 +863,37 @@ void Rtw8922a::reset_bulk_rate() {
     tx_stats_.bulk_current_rate = bulk_rate_.rate();
 }
 
-bool Rtw8922a::note_awdl_peer_rates(const rtw89::MacAddress& peer, bool ht_rates, uint8_t vht_streams,
+bool Rtw8922a::note_awdl_peer_rates(const rtw89::MacAddress& peer, bool ht_rates,
+                                   const std::optional<rtw89::VhtRxCapabilities>& vht,
                                    uint8_t ampdu_density) {
+    uint8_t vht_streams = vht ? vht->rx_spatial_streams : 0;
     auto entry = std::ranges::find(peer_rates_, peer, &PeerRates::address);
-    if (entry == peer_rates_.end()) {
+    const bool known = entry != peer_rates_.end();
+    if (!known) {
         entry = peer_rates_.begin() + next_peer_rates_;
         next_peer_rates_ = (next_peer_rates_ + 1) % peer_rates_.size();
+        *entry = {};
+        entry->address = peer;
     } else {
         // Separate AWDL actions can advertise different capability TLVs.
         ht_rates = ht_rates || entry->ht_rates;
         vht_streams = std::max(vht_streams, entry->vht_streams);
         ampdu_density = std::max(ampdu_density, entry->ampdu_density);
-        if (entry->ht_rates == ht_rates && entry->vht_streams == vht_streams &&
-            entry->ampdu_density == ampdu_density) return false;
     }
-    *entry = {peer, ht_rates, vht_streams, ampdu_density};
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (station_rx_ && vht) {
+        vht_streams = vht->rx_spatial_streams;
+        entry->dual_mcs = vht->dual_rx_mcs();
+        entry->vht_at = rtw89::station_time_us();
+        if (tx_ba_window_ && ba_peer_ == peer)
+            probe_.advertise(entry->dual_mcs, entry->vht_at);
+    }
+#endif
+    if (known && entry->ht_rates == ht_rates && entry->vht_streams == vht_streams &&
+        entry->ampdu_density == ampdu_density) return false;
+    entry->ht_rates = ht_rates;
+    entry->vht_streams = vht_streams;
+    entry->ampdu_density = ampdu_density;
     if (bulk_peer_ == peer && channel_) {
         bulk_rate_.set_peer_modes(ht_rates, channel_->width_mhz == 80 ? vht_streams : 0);
         tx_stats_.bulk_current_rate = bulk_rate_.rate();
@@ -910,6 +935,13 @@ bool Rtw8922a::begin_tx_ba(const rtw89::MacAddress& peer, uint16_t window, std::
     tx_ba_min_rate_ = caps->ht_rates ? rtw89::HwRateV1::HtMcs0 + awdl::kRateMcs[1] :
                                       rtw89::HwRateV1::VhtNss1Mcs0;
     tx_ba_window_ = std::min(window, kMaxAmpduInFlight);
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (station_rx_) {
+        drain_.reset();
+        probe_.reset();
+        probe_.advertise(caps->dual_mcs, caps->vht_at);
+    }
+#endif
     return true;
 }
 
@@ -968,6 +1000,11 @@ bool Rtw8922a::end_tx_ba(std::string& error) {
     if (tx_ba_window_) {
         if (!wait_for_tx_idle("TX Block Ack teardown", error)) return false;
         tx_ba_window_ = 0;
+#ifdef RTW89_EXPERIMENTAL_STA
+        drain_.reset();
+        probe_.reset();
+        admission_ = {};
+#endif
     }
     return release_unused_ba_peer(error);
 }
@@ -1449,6 +1486,12 @@ bool Rtw8922a::set_mac_address(const rtw89::MacAddress& mac, std::string& error,
     mac_addr_ = mac;
     bssid_ = bssid;
     reset_bulk_rate();
+#ifdef RTW89_EXPERIMENTAL_STA
+    if (station_rx_) {
+        // A new awdld client must hear a fresh map before it probes.
+        for (auto& p : peer_rates_) p.dual_mcs = 0;
+    }
+#endif
     return true;
 }
 
@@ -1574,6 +1617,14 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
         info->data_rate = info->data_retry_lowest_rate = bulk_rate_.rate();
         if (bulk_rate_.vht()) info->data_bw = 2; // VHT80 spans the tuned 80 MHz block.
     }
+#ifdef RTW89_EXPERIMENTAL_STA
+    rtw89::AwdlRateProbe::Ticket ticket{};
+    if (bulk && aggregate && station_rx_) {
+        const auto depth = static_cast<uint16_t>(ring.releases.pending() + 1);
+        ticket = probe_.select(bulk_rate_, admission_, info->pkt_size, depth);
+        info->data_rate = info->data_retry_lowest_rate = ticket.rate;
+    }
+#endif
     if (aggregate) {
         if (info->data_rate < tx_ba_min_rate_) {
             info->data_rate = info->data_retry_lowest_rate = tx_ba_min_rate_;
@@ -1601,6 +1652,11 @@ Rtw8922a::TxResult Rtw8922a::transmit(std::span<const uint8_t> frame, uint16_t d
     ring.bulk[slot] = bulk ? TxRing::BulkTx{bulk_rate_.generation(), vht, aggregate, amsdu} : TxRing::BulkTx{};
     ring.releases.commit(slot);
 #ifdef RTW89_EXPERIMENTAL_STA
+    if (ticket.rate) {
+        ring.bulk[slot].ticket = ticket;
+        probe_.submitted(ticket);
+        drain_.stats.peak = (std::max)(drain_.stats.peak, static_cast<unsigned>(ticket.depth));
+    }
     if (rate_policy == TxRatePolicy::Station && data_ring)
         ring.station.submitted(slot, rtw89::StationFlow::bulk(frame));
 #endif
@@ -1945,6 +2001,11 @@ bool Rtw8922a::close(std::string& error) {
     tx_ = {};
     bulk_peer_.reset();
     bulk_rate_ = {};
+#ifdef RTW89_EXPERIMENTAL_STA
+    drain_ = {};
+    probe_ = {};
+    admission_ = {};
+#endif
     peer_rates_ = {};
     next_peer_rates_ = 0;
     ba_peer_.reset();

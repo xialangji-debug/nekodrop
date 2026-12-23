@@ -97,6 +97,46 @@ Take differences of cumulative counters only within one launch:
   peer's advertised window. `slots_here` counts advertised entries out of 16
   only when `slots_valid=1`; it is not measured dwell time.
 
+### Concurrent throughput controls
+
+Only on the experimental fixed 80 MHz station, on 44 or 149:
+
+- **Windows → peer.** The normal Intel-style ladder still stops at VHT MCS 7.
+  Only aggregate AWDL data can try the shared MCS 8 step. A fresh VHT RX map
+  must allow it on both streams. After 256 clean MCS 7 reports, send at most
+  16 probes before their ACKs return. Keep sending at 7 while waiting.
+  A failure or two slow, busy windows return the overlay to the safe ladder
+  with a cooldown. Performance feedback compares queue service, not file
+  throughput. No new rate for station data, single frames or short replies.
+- **Peer schedule.** Keep the usual pause 6 ms before departure and 2.5 ms
+  after return. Only a cluster of at least three retry-limit failures on
+  frames submitted within one departure band can add 1–3 ms of early drain.
+  It expires after two seconds without further evidence. Do not infer the
+  submission phase from when the card reports a failure.
+- **Peer → Windows.** Start in VHT. After the station and gateway are ready,
+  select **HE80 reception (RTL8922AE)** in the native hardware settings and
+  save between transfers. This uses the existing raw RX BA/A-MSDU path and
+  offers HE80 via awdld -H (TLV 12); it does not force a peer to use HE,
+  change MTU 1450, enable HE TX or change the infrastructure association.
+  Only awdld restarts; the station stays up. The service checks the running
+  radio's readiness and awdld support first. A failed HE start or attachment
+  falls back to VHT; the usual one-shot repair/handback policy still applies.
+  Turn the same option off if a transfer stalls. A new radio session,
+  including a wake/resume, starts with this option off.
+
+The separate numeric rtw8922-tune sample preserves the original flow/perf
+schemas. rx_mcs_peak is the highest advertised two-stream RX ceiling seen
+for a TX BA peer, not the rate in use. m7_bytes and m8_bytes are ACKed
+MPDU bytes, m8_tx/ack/fail count submitted/reported frames, and slower is
+the subset of backoff events caused by lower queue service. The original
+tx_rate gauge is still the underlying ladder. leave_fail, return_fail,
+middle_fail and unknown_fail are retry-limit reports by submission phase;
+fail_run and depth are peaks. drains counts extra holds, lead_us the
+current additional margin. he80_rx counts actual HE80 RX BA descriptors,
+including he80_retry; enabling the option alone is not proof of HE80 RX.
+These policies have offline tests. Measure both directions and Wi-Fi on
+hardware before attributing any change in application throughput to them.
+
 The manual CI build also exposes an `rtw8922-staged-*` inspection artifact: compare
 its hashes with the installer job. It is not an installer or a drop-in update.
 

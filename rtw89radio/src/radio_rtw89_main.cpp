@@ -151,11 +151,15 @@ std::filesystem::path resolve_firmware_dir(const std::filesystem::path& explicit
 }
 
 uint64_t now_us() {
+#ifdef RTW89_EXPERIMENTAL_STA
+    return rtw89::station_time_us();
+#else
     static const auto start = std::chrono::steady_clock::now();
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - start)
             .count());
+#endif
 }
 
 struct PendingCmd {
@@ -394,6 +398,12 @@ int main(int argc, char** argv) {
     }
 #endif
 
+#ifdef RTW89_EXPERIMENTAL_STA
+    // HE MPDUs already use the raw RX path. Only a running, wide, BA-capable
+    // station can ask the service to offer HE80 through awdld's TLV 12.
+    if (rtw89::awdl_he80_ready(sta != nullptr, active_ch, active_width, rx_block_ack))
+        log_line("rtw8922-he80: rx-ready");
+#endif
     log_line("event: channel " + std::to_string(active_ch) + " active");
     log_line("ready on channel " + std::to_string(active_ch) + ", waiting for a client");
 
@@ -474,6 +484,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> tap_frame;
     uint64_t tx_busy = 0, tx_overflow = 0, tx_peak = 0;
     uint64_t preflight = 0, tx_ba_bytes = 0, rx_ba_bytes = 0, rx_ba_retries = 0;
+    uint64_t rx_he80 = 0, rx_he80_retry = 0;
 #endif
     std::array<RxBaSession, 8> rx_ba_sessions{};
     std::deque<PendingRxBaAction> rx_ba_actions;
@@ -711,9 +722,15 @@ int main(int argc, char** argv) {
                 const bool ba_peer = ba_candidate &&
                     std::memcmp(frame.data() + 4, ba->peer().data(), ba->peer().size()) == 0;
                 if (ba_peer && ba->active()) {
-                    if (ba_schedule_peer == ba->peer() && ba_schedule.shouldPause(now_us())) {
+                    const auto* schedule = ba_schedule_peer == ba->peer() ? &ba_schedule : nullptr;
+                    const auto at = now_us();
 #ifdef RTW89_EXPERIMENTAL_STA
-                        if (sta) wait.block(rtw89::AwdlWait::Reason::PeerAway, now_us());
+                    if (sta ? device.hold_aggregate(schedule, at) : schedule && schedule->shouldPause(at)) {
+#else
+                    if (schedule && schedule->shouldPause(at)) {
+#endif
+#ifdef RTW89_EXPERIMENTAL_STA
+                        if (sta) wait.block(rtw89::AwdlWait::Reason::PeerAway, at);
 #endif
                         break;
                     }
@@ -934,7 +951,7 @@ int main(int argc, char** argv) {
                     const uint8_t vht_streams = vht ? vht->rx_spatial_streams : 0;
                     const bool ht_rates = ht && (ht->rx_mcs & 0xb0u) == 0xb0u;
                     if ((vht_streams || ht_rates) &&
-                        device.note_awdl_peer_rates(addresses->source, ht_rates, vht_streams,
+                        device.note_awdl_peer_rates(addresses->source, ht_rates, vht,
                                                    ht ? ht->ampdu_density : 0)) {
                         log_line("AWDL peer RX capabilities: HT MCS 4/5/7 " + std::to_string(ht_rates) +
                                  ", VHT streams " + std::to_string(vht_streams));
@@ -996,6 +1013,10 @@ int main(int argc, char** argv) {
                     if (sta) {
                         rx_ba_bytes += f.size();
                         if (f[1] & 0x08u) ++rx_ba_retries;
+                        if (rtw89::received_he80(desc)) {
+                            ++rx_he80;
+                            if (f[1] & 0x08u) ++rx_he80_retry;
+                        }
                     }
 #endif
                     if (desc.ampdu && !rx_ba_aggregate_logged) {
@@ -1254,6 +1275,18 @@ int main(int argc, char** argv) {
                             rx_ba_bytes, tx_ba_bytes, rx_ba_retries, static_cast<unsigned>(device.awdl_ba_limit()),
                             preflight, wait.peer_us, wait.full_us, static_cast<unsigned>(fresh),
                             fresh ? ba_schedule.presentEntries() : 0u);
+                const auto& probe = device.awdl_probe();
+                const auto& r = probe.stats;
+                const auto& d = device.awdl_drain().stats;
+                std::printf("rtw8922-tune: rx_mcs_peak=%u m7_bytes=%llu m8_bytes=%llu "
+                            "m8_tx=%llu m8_ack=%llu m8_fail=%llu probes=%llu promoted=%llu "
+                            "backoff=%llu slower=%llu leave_fail=%llu return_fail=%llu "
+                            "middle_fail=%llu unknown_fail=%llu fail_run=%u depth=%u "
+                            "drains=%llu lead_us=%llu he80_rx=%llu he80_retry=%llu\n",
+                            r.cap_peak, r.base_bytes, r.fast_bytes, r.fast_sent, r.fast_acked, r.fast_failed,
+                            r.probes, r.promoted, r.backed_off, r.slower, d.leaving, d.returning, d.interior,
+                            d.unknown, d.max_run, d.peak, d.drains, device.awdl_drain().extra_us(now_us()),
+                            rx_he80, rx_he80_retry);
             }
 #endif
             std::fflush(stdout);

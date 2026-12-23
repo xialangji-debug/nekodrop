@@ -407,6 +407,8 @@
   "set.coexPlan.short": "Compartir tiempo de estilo Apple cuando el Wi-Fi de nekodrop está en otro canal que AirDrop.",
   "set.highThroughput": "Modo de alta velocidad (Wi-Fi 6 HE80 + MTU 1500)",
   "set.highThroughput.short": "Facilita la capacidad de Wi-Fi 6 (HE80) y la agrupación RX A-MSDU en 5 GHz 80 MHz, y alza la awdl0 MTU a 1500 (para AX200+/MT7922/MT7925; desbloquear si las transferencias se detienen).",
+  "set.rtw8922He80": "Recepción HE80 (RTL8922AE)",
+  "set.rtw8922He80.short": "Disponible con una conexión simultánea estable de 80 MHz. Solo para esta sesión, sin cambiar la MTU. Cambia la opción entre transferencias, ya que se reinicia AirDrop.",
   "set.dataPlaneAccel": "Acceleración experimental del plan de datos (default)",
   "set.dataPlaneAccel.short": "Multi-connección: alrededor de 20–45 Mbps cuando se apaga, 150–190 Mbps cuando se apaga (alrededor de 200 Mbps en 40 conexiones); la transmisión de conexión única es inalterada. el coste es 10–20 ms jitter y el uso de la CPU, y algunas tarjetas pueden ver caídas de enlace; AirDrop vuelve a funcionar durante unos segundos después de la activación.",
   "set.stationWifi6": "Internet experimental Wi-Fi 6 (desactivado por defecto)",

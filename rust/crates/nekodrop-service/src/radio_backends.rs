@@ -621,8 +621,8 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
             }
             if adapted.profile.requires_fixed_station() && matches!(adapted.channel, 44 | 149) {
                 if let Some(sta) = &adapted.sta_conf {
-                    // Follow the MT7925 launch contract: never advertise HE80
-                    // to awdld unless the radio actually got --he80.
+                    // Always start in VHT. Only a live HE80 RX readiness
+                    // event and an explicit session opt-in may change awdld.
                     awdl_he80_follows_radio = true;
                     args.push("--sta-config".to_string());
                     args.push(sta.clone());

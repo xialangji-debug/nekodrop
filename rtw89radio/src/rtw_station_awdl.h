@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+
+#include "awdl_schedule.h"
+#include "rtw89_txrx.h"
+#include <algorithm>
+#include <chrono>
+
+namespace rtw89 {
+
+// The admission decision, the rate capability and the RPQ completion must
+// have the same clock origin, even when they are in different source files.
+inline uint64_t station_time_us() {
+    using Clock = std::chrono::steady_clock;
+    static const auto start = Clock::now();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        Clock::now() - start).count());
+}
+
+constexpr bool awdl_he80_ready(bool station, unsigned channel, unsigned width, bool rx_ba) {
+    return station && (channel == 44 || channel == 149) && width == 80 && rx_ba;
+}
+
+// Count actual HE80 BA MPDUs separately from merely offering HE to the peer.
+constexpr bool received_he80(const RxDescInfo& d) {
+    return !d.crc32_err && !d.icv_err && d.bw == 2 && (d.data_rate >> 8) == 3 &&
+           ((d.data_rate >> 5) & 7u) < 2 && (d.data_rate & 31u) <= 11;
+}
+
+// Fixed-channel station only. Tag the submission, NOT the later RPQ poll:
+// a complete ring of failures can be reported after the peer has left.
+class AwdlDrain {
+public:
+    enum class Phase : uint8_t { Unknown, Interior, Leaving, Returning, Hold };
+    struct Slot {
+        uint64_t sent = 0;
+        uint64_t epoch = 0;
+        Phase phase = Phase::Unknown;
+    };
+    struct Counters {
+        uint64_t leaving = 0, returning = 0, interior = 0, unknown = 0;
+        uint64_t drains = 0;
+        unsigned max_run = 0, peak = 0;
+    } stats;
+
+    void reset() {
+        ++epoch_;
+        valid_ = false;
+        run_ = edge_run_ = 0;
+        extra_ = until_ = edge_at_ = held_to_ = 0;
+    }
+
+    // Keep the shared early/late pause. With no evidence of trouble, the
+    // extra Intel-style host drain costs exactly zero usable airtime.
+    Slot admit(const awdl_sched::PeerSchedule* s, uint64_t now) {
+        using namespace awdl_sched;
+        if (!s || !s->known() || !s->fresh(now) || !s->eawUS) {
+            if (valid_) reset();
+            return {now, epoch_, Phase::Unknown};
+        }
+        if (!valid_ || s->sequenceChanges != sequence_ || s->entryOffset() != offset_ ||
+            s->ourChannel != channel_ || s->eawUS != period_ ||
+            now < last_ || now - last_ >= kPeerScheduleStaleUS) {
+            reset();
+            valid_ = true;
+            sequence_ = s->sequenceChanges;
+            offset_ = s->entryOffset();
+            channel_ = s->ourChannel;
+            period_ = s->eawUS;
+        }
+        last_ = now;
+        if (s->shouldPause(now)) return {now, epoch_, Phase::Hold};
+        uint64_t into = 0;
+        const uint32_t entry = s->eawAt(now, &into);
+        if (s->eawUS - into <= kPeerDrainEarlyUS && !s->presentForSend(entry + 1)) {
+            const auto left = s->eawUS - into;
+            if (now < held_to_) return {now, epoch_, Phase::Hold};
+            if (now < until_ && left <= kPeerPauseEarlyUS + extra_) {
+                ++stats.drains;
+                held_to_ = now + left;
+                return {now, epoch_, Phase::Hold};
+            }
+            return {now, epoch_, Phase::Leaving};
+        }
+        if (into < kPeerDrainEarlyUS && !s->presentForSend(entry - 1))
+            return {now, epoch_, Phase::Returning};
+        return {now, epoch_, Phase::Interior};
+    }
+
+    void released(Slot slot, bool ok, bool retry_limit, uint64_t now) {
+        if (slot.epoch != epoch_) return;
+        if (ok || !retry_limit) {
+            run_ = 0;
+            return;
+        }
+        stats.max_run = (std::max)(stats.max_run, ++run_);
+        if (slot.phase == Phase::Returning) ++stats.returning;
+        else if (slot.phase == Phase::Interior) ++stats.interior;
+        else if (slot.phase != Phase::Leaving) ++stats.unknown;
+        else {
+            using namespace awdl_sched;
+            ++stats.leaving;
+            // Three retry-limit failures in one departure band, not three
+            // scattered failures. Out-of-order reports share the same band.
+            if (now < slot.sent || now - slot.sent >= kPeerScheduleStaleUS) return;
+            const auto delta = edge_at_ > slot.sent ? edge_at_ - slot.sent : slot.sent - edge_at_;
+            if (!edge_run_ || delta > kPeerDrainEarlyUS - kPeerPauseEarlyUS) {
+                edge_at_ = slot.sent;
+                edge_run_ = 0;
+            }
+            if (++edge_run_ >= 3) {
+                extra_ = (std::clamp)(now - slot.sent, uint64_t{1000},
+                                       kPeerDrainEarlyUS - kPeerPauseEarlyUS);
+                until_ = now + kPeerScheduleStaleUS;
+            }
+        }
+    }
+    uint64_t extra_us(uint64_t now) const { return now < until_ ? extra_ : 0; }
+
+private:
+    uint64_t epoch_ = 1, last_ = 0, period_ = 0;
+    uint64_t edge_at_ = 0, extra_ = 0, until_ = 0, held_to_ = 0;
+    unsigned run_ = 0, edge_run_ = 0, sequence_ = 0, offset_ = 0, channel_ = 0;
+    bool valid_ = false;
+};
+
+// The shared BulkRateControl is still the safe ladder. Only an ACKed,
+// aggregated AWDL data stream can borrow its next step. Single frames,
+// station data and control frames never use this overlay.
+class AwdlRateProbe {
+public:
+    static constexpr uint16_t kBase = HwRateV1::VhtNss2Mcs0 + awdl::kRateMcs[5];
+    static constexpr uint16_t kFast = HwRateV1::VhtNss2Mcs0 + awdl::kRateMcs[6];
+    static constexpr unsigned kWarmup = 256, kProbes = 16, kCooldown = 2048;
+    struct Ticket {
+        uint64_t epoch = 0;
+        AwdlDrain::Slot slot{};
+        uint16_t rate = 0, bytes = 0, depth = 0;
+    };
+    struct Counters {
+        unsigned cap_peak = 0;
+        uint64_t base_bytes = 0, fast_bytes = 0, fast_sent = 0, fast_acked = 0, fast_failed = 0;
+        uint64_t probes = 0, promoted = 0, backed_off = 0, slower = 0;
+    } stats;
+
+    void reset() {
+        cap_ = 0;
+        heard_ = 0;
+        restart();
+    }
+    // A later explicit downgrade is authoritative; an HT-only action is not.
+    void advertise(uint8_t cap, uint64_t heard) {
+        if (cap != cap_ || !fresh(heard)) restart();
+        cap_ = cap;
+        heard_ = heard;
+        stats.cap_peak = (std::max)(stats.cap_peak, unsigned(cap));
+    }
+    unsigned ceiling(uint64_t now) const { return fresh(now) ? cap_ : 0; }
+    bool fast() const { return fast_; }
+
+    // Selecting a descriptor must not spend probe budget until DMA commit.
+    Ticket select(const BulkRateControl& base, AwdlDrain::Slot slot, uint16_t size, uint16_t depth) {
+        if (base.generation() != generation_) {
+            restart(cooldown_);
+            generation_ = base.generation();
+        }
+        if (cap_ && !fresh(slot.sent)) reset();
+        const bool try_fast = base.rate() == kBase && cap_ >= 8 &&
+            slot.phase == AwdlDrain::Phase::Interior &&
+            (fast_ || (clean_ >= kWarmup && sent_ < kProbes));
+        return {epoch_, slot, try_fast ? kFast : base.rate(), size, depth};
+    }
+
+    void submitted(const Ticket& t) {
+        if (t.rate != kFast) return;
+        ++stats.fast_sent;
+        if (!fast_ && ++sent_ == 1) ++stats.probes;
+    }
+
+    // Return true only for MCS 8: its status must never train the shared
+    // MCS 7 ladder, not even after falling back or changing peer.
+    bool released(const Ticket& t, bool ok, uint64_t now, bool current) {
+        const bool high = t.rate == kFast;
+        if (!high && t.rate != kBase) return false;
+        if (ok) {
+            (high ? stats.fast_bytes : stats.base_bytes) += t.bytes;
+            if (high) ++stats.fast_acked;
+        }
+        else if (high) ++stats.fast_failed;
+        if (!current || t.epoch != epoch_ || ceiling(now) < 8) return high;
+        if (!ok) {
+            if (high || fast_ || sent_) fallback();
+            else restart(cooldown_);
+            return high;
+        }
+        if (t.slot.phase != AwdlDrain::Phase::Interior) return high;
+        if (!high) {
+            if (fast_ || sent_) return false;
+            if (cooldown_) --cooldown_;
+            else {
+                if (clean_ < kWarmup) ++clean_;
+                reference_.add(t, now);
+            }
+        } else if (!fast_) {
+            if (++acked_ == kProbes) {
+                fast_ = true;
+                ++epoch_;
+                ++stats.promoted;
+            }
+        } else {
+            sample_.add(t, now);
+            if (sample_.count == 512) {
+                // Ignore transient stalls. Two full, busy samples at least
+                // 10% worse than the reference are enough to stop forcing 8.
+                if (reference_.count >= 64 && sample_.slower_than(reference_)) ++slow_;
+                else slow_ = 0;
+                sample_ = {};
+                if (slow_ == 2) {
+                    ++stats.slower;
+                    fallback();
+                }
+            }
+        }
+        return high;
+    }
+
+private:
+    // Depth-weighted acknowledged bytes per descriptor residence time is
+    // a queue service proxy, not file throughput. Compare only busy queues;
+    // do not count time between bursts, sleep or peer-away intervals.
+    struct Pace {
+        uint64_t bytes = 0, us = 0;
+        unsigned count = 0;
+        void add(const Ticket& t, uint64_t now) {
+            if (t.depth < 16 || now <= t.slot.sent || now - t.slot.sent > 15000) return;
+            bytes += uint64_t(t.bytes) * t.depth;
+            us += now - t.slot.sent;
+            ++count;
+        }
+        bool slower_than(const Pace& ref) const {
+            return 10 * bytes * ref.us < 9 * ref.bytes * us;
+        }
+    };
+    bool fresh(uint64_t now) const {
+        return now >= heard_ && now - heard_ < awdl_sched::kPeerScheduleStaleUS;
+    }
+    void restart(unsigned cooldown = 0) {
+        ++epoch_;
+        clean_ = sent_ = acked_ = slow_ = 0;
+        cooldown_ = cooldown;
+        fast_ = false;
+        reference_ = sample_ = {};
+    }
+    void fallback() {
+        ++stats.backed_off;
+        restart(kCooldown);
+    }
+
+    uint64_t epoch_ = 1, generation_ = 0, heard_ = 0;
+    unsigned clean_ = 0, sent_ = 0, acked_ = 0, slow_ = 0, cooldown_ = 0;
+    uint8_t cap_ = 0;
+    bool fast_ = false;
+    Pace reference_, sample_;
+};
+
+} // namespace rtw89

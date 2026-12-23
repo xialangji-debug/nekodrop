@@ -86,6 +86,24 @@ pub struct Output {
     pub radio: bool,
     pub line: String,
 }
+
+/// HE reception on a fixed RTL station does not change the AWDL MTU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AwdlPhy {
+    Standard,
+    HighThroughput,
+    FixedHe80Rx,
+}
+impl AwdlPhy {
+    fn flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Standard => &[],
+            Self::HighThroughput => &["-H", "-M", "1500"],
+            Self::FixedHe80Rx => &["-H"],
+        }
+    }
+}
+
 /// Blocking operations run on the serialized supervisor worker, outside the state lock.
 pub trait HardwareBackend: Send + Sync {
     fn initialize(&self) -> Result<()>;
@@ -136,10 +154,11 @@ pub trait HardwareBackend: Send + Sync {
     fn ping(&self, id: Uuid) -> Gateway;
     fn dns(&self, id: Uuid, joined: Instant);
     fn radio(&self, launch: RadioLaunch, generation: u64) -> Result<()>;
+    fn supports_he80_rx(&self) -> bool { false }
     fn awdl(
         &self,
         channel: i32,
-        he: bool,
+        phy: AwdlPhy,
         single: bool,
         stable: bool,
         no_rotation: bool,
@@ -181,6 +200,10 @@ struct FixedLink {
     awdl: Repair,
     missing: bool,
     verify_resume_by: Option<Instant>,
+    // Set by the running radio, not by another adapter's saved preferences.
+    he80_ready: bool,
+    he80_request: Option<bool>,
+    attach_by: Option<Instant>,
 }
 
 struct SupervisorRuntime {
@@ -416,6 +439,19 @@ impl SupervisorInner {
         self.active_profile.as_ref().is_some_and(|p| p.requires_fixed_station())
             && self.effective_mode() == NetMode::Concurrent
     }
+    fn fixed_he80_ready(&self) -> bool {
+        self.fixed_concurrent() && self.fixed_station_active() && self.rt.fixed.he80_ready
+            && matches!(self.channel, 44 | 149) && self.effective_pin() == self.channel
+            && self.active_profile.as_ref().is_some_and(|p| {
+                matches!(self.config.channel_widths.get(&p.hardware_id()).copied(), None | Some(0 | 80))
+            })
+            && self.state == RadioState::On && self.wifi == "connected"
+            && self.rt.wanted && self.rt.pending.is_none() && self.rt.woke.is_none()
+            && self.rt.confirmed && self.rt.failures == 0 && !self.rt.fixed.missing
+            && !self.rt.fixed.gateway.waiting() && !self.rt.fixed.awdl.waiting()
+            && self.rt.fixed.verify_resume_by.is_none() && self.rt.fixed.attach_by.is_none()
+            && self.awdl_attached && !self.mode_changing && self.radio_holds.is_empty()
+    }
     fn pin_for_link(&self, channel: Option<i32>) -> i32 {
         if let Some((_, _, "pinChannel", ch)) = self.trial {
             return ch;
@@ -636,7 +672,15 @@ impl SupervisorInner {
 
     pub fn snapshot(&self) -> Value {
         let profile = self.active_profile.as_ref().unwrap_or(&self.profiles[0]);
-        let supported_options = radio_backends::supported_options(profile).to_wire_names();
+        let mut supported_options = radio_backends::supported_options(profile).to_wire_names();
+        if self.fixed_concurrent() && !self.fixed_he80_ready() {
+            supported_options.retain(|&name| name != "highThroughput");
+        }
+        let high_throughput = if self.fixed_concurrent() {
+            self.fixed_station_active() && self.rt.fixed.he80_ready && self.rt.he
+        } else {
+            self.config.high_throughput
+        };
         let mut frame = json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
@@ -652,7 +696,7 @@ impl SupervisorInner {
             "supportedWidths": self.channel_widths(),
             "channelWidth": self.config.channel_widths.get(&profile.hardware_id()).copied()
                 .filter(|w|self.channel_widths().contains(w)).unwrap_or(0),
-            "highThroughput": self.config.high_throughput && !self.fixed_concurrent(),
+            "highThroughput": high_throughput,
             "dataPlaneAccel": self.config.data_plane_accel && !self.fixed_concurrent(),
             "stationWifi6": self.config.station_wifi6 && !self.fixed_concurrent(),
             "supportedOptions": supported_options,
@@ -917,6 +961,16 @@ impl Supervisor {
         let mut save = false;
         match action {
             "status" => return vec![s.snapshot()],
+            "high-throughput" if s.fixed_concurrent() => {
+                // Native settings only. Never persist a trial or take down
+                // the station to toggle an AWDL advertisement.
+                if s.fixed_he80_ready() {
+                    if let Some(value) = on {
+                        s.rt.fixed.he80_request = (value != s.rt.he).then_some(value);
+                    }
+                }
+                return replies;
+            }
             "radio-profile" if s.fixed_concurrent() => return replies,
             "radio-profile" => {
                 if cmd["reset"]==true {

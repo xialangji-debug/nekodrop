@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "rtw_station_awdl.h"
+#include "rtw89_rx.h"
+#include <array>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace rtw89;
+using Phase = AwdlDrain::Phase;
+using Probe = AwdlRateProbe;
+#define CHECK(x) do { if (!(x)) throw std::runtime_error("AWDL tuning line " + std::to_string(__LINE__) + ": " #x); } while (false)
+
+void capability_maps() {
+    // Real TLV 17 parser, including malformed non-contiguous stream maps.
+    std::vector<uint8_t> f(40);
+    f[0] = 0xd0;
+    const std::array<uint8_t, 5> oui{0x7f, 0, 0x17, 0xf2, 8};
+    std::copy(oui.begin(), oui.end(), f.begin() + 24);
+    f.insert(f.end(), {17,14,0,191,12,0,0,0,0,0xfa,0xff,0,0,0xfe,0xff,0,0,0});
+    unsigned valid = 0, eligible = 0;
+    for (unsigned m = 0; m <= 0xffff; ++m) {
+        f[49] = static_cast<uint8_t>(m);
+        f[50] = static_cast<uint8_t>(m >> 8);
+        const auto rx = awdl_vht_rx_capabilities(f);
+        bool gap = false, bad = false;
+        for (unsigned i = 0; i < 16; i += 2) {
+            if (((m >> i) & 3u) == 3) gap = true;
+            else if (gap) bad = true;
+        }
+        CHECK(rx.has_value() == (!bad && m != 0xffff));
+        if (!rx) continue;
+        ++valid;
+        const auto pair = m & 15;
+        const bool both = pair == 5 || pair == 6 || pair == 9 || pair == 10;
+        CHECK((rx->dual_rx_mcs() >= 8) == both);
+        CHECK((rx->dual_rx_mcs() == 9) == (pair == 10));
+        eligible += both;
+    }
+    CHECK(valid == 9840 && eligible == 4372);
+}
+
+struct Link {
+    BulkRateControl base;
+    Probe probe;
+    uint64_t t = 100000;
+    explicit Link(unsigned streams = 2) {
+        base.set_peer_modes(true, streams);
+        for (int i = 0; i < 128; ++i) base.note(base.generation(), true);
+        probe.advertise(9, t);
+    }
+    Probe::Ticket submit(Phase phase = Phase::Interior) {
+        auto a = probe.select(base, {++t, 1, phase}, 3000, 48);
+        probe.submitted(a);
+        return a;
+    }
+    void done(Probe::Ticket a, bool ok = true, unsigned delay = 2000, bool current = true) {
+        const bool high = probe.released(a, ok, a.slot.sent + delay, current);
+        CHECK(high == (a.rate == Probe::kFast));
+        if (!high && current) base.note(base.generation(), ok);
+    }
+    void run(unsigned n, uint16_t rate, unsigned delay = 2000) {
+        for (unsigned i = 0; i < n; ++i) {
+            const auto a = submit();
+            CHECK(a.rate == rate);
+            done(a, true, delay);
+        }
+    }
+};
+
+void rate_probe() {
+    for (unsigned streams : {0u, 1u}) {
+        Link l(streams);
+        l.run(1024, l.base.rate());
+        CHECK(l.probe.stats.fast_sent == 0);
+    }
+    Link l;
+    CHECK(l.base.rate() == Probe::kBase);
+    for (uint8_t cap : {0, 7}) {
+        l.probe.advertise(cap, l.t);
+        l.run(1024, Probe::kBase);
+    }
+    l.probe.advertise(8, l.t);
+    l.run(Probe::kWarmup, Probe::kBase);
+    std::array<Probe::Ticket, Probe::kProbes> burst{};
+    for (auto& a : burst) { a = l.submit(); CHECK(a.rate == Probe::kFast); }
+    // Waiting for reports must NOT fill all 60 descriptors with untested MCS 8.
+    l.run(44, Probe::kBase);
+    l.done(burst.back(), false);
+    for (unsigned i = 0; i < burst.size() - 1; ++i) l.done(burst[i]);
+    CHECK(!l.probe.fast() && l.probe.stats.backed_off == 1);
+    CHECK(l.probe.stats.fast_failed == 1 && l.probe.stats.fast_acked == 15);
+    CHECK(l.base.rate() == Probe::kBase && l.probe.stats.promoted == 0);
+    l.run(Probe::kCooldown + Probe::kWarmup, Probe::kBase);
+    l.run(Probe::kProbes, Probe::kFast);
+    CHECK(l.probe.fast() && l.probe.stats.promoted == 1);
+    for (auto phase : {Phase::Unknown, Phase::Leaving, Phase::Returning}) {
+        const auto a = l.submit(phase);
+        CHECK(a.rate == Probe::kBase);
+        l.done(a);
+    }
+    l.run(512, Probe::kFast, 5000);
+    l.run(512, Probe::kFast, 1800); // One good window cancels the first slowdown.
+    l.run(1024, Probe::kFast, 5000);
+    CHECK(!l.probe.fast() && l.probe.stats.slower == 1);
+    l.run(Probe::kCooldown + Probe::kWarmup, Probe::kBase);
+    const auto old = l.submit();
+    CHECK(old.rate == Probe::kFast);
+    l.probe.advertise(7, l.t);
+    l.done(old);
+    l.run(512, Probe::kBase);
+    l.probe.advertise(9, l.t);
+    l.run(Probe::kWarmup, Probe::kBase);
+    l.run(Probe::kProbes, Probe::kFast);
+    auto stale = l.submit();
+    l.probe.reset();
+    l.done(stale, false);
+    CHECK(!l.probe.fast() && l.probe.stats.backed_off == 2);
+    l.probe.advertise(9, l.t);
+    l.run(Probe::kWarmup, Probe::kBase);
+    l.t += awdl_sched::kPeerScheduleStaleUS;
+    l.run(64, Probe::kBase);
+    CHECK(l.probe.ceiling(l.t) == 0);
+    l.probe.advertise(9, l.t);
+    l.run(Probe::kWarmup, Probe::kBase);
+    l.run(Probe::kProbes, Probe::kFast);
+    auto old_rate = l.submit();
+    l.base.reset();
+    l.done(old_rate, false, 2000, false);
+    CHECK(l.submit().rate == HwRateV1::Ofdm12 && !l.probe.fast());
+}
+
+void schedule(uint8_t ch) {
+    using namespace awdl_sched;
+    PeerSyncInfo sync{};
+    sync.awPeriodTU = 16;
+    sync.downCounterTU = 64;
+    for (unsigned k = 0; k < 16; ++k) sync.channels[k] = (k % 2) ? 6 : ch;
+    constexpr uint64_t t = 1000000, e = 65536;
+    PeerSchedule s{};
+    s.assumeZero = true;
+    s.note(sync, t, ch);
+    AwdlDrain drain;
+    for (uint64_t dt = 0; dt < 2 * e; dt += 32) {
+        const auto a = drain.admit(&s, t + dt);
+        CHECK((a.phase == Phase::Hold) == s.shouldPause(t + dt));
+    }
+    const auto body = drain.admit(&s, t + 2 * e + 20000);
+    CHECK(body.phase == Phase::Interior);
+    for (int i = 0; i < 60; ++i) drain.released(body, false, true, body.sent + 2000);
+    CHECK(drain.extra_us(body.sent + 2000) == 0 && drain.stats.max_run == 60);
+    const auto end = t + 3 * e;
+    const auto tail = drain.admit(&s, end - 7400);
+    CHECK(tail.phase == Phase::Leaving);
+    for (int i = 0; i < 2; ++i) drain.released(tail, false, true, tail.sent + 2000);
+    CHECK(drain.extra_us(tail.sent + 2000) == 0);
+    drain.released(tail, false, true, tail.sent + 2000);
+    CHECK(drain.extra_us(tail.sent + 2000) == 2000);
+    CHECK(drain.admit(&s, end - 4000).phase == Phase::Hold);
+    auto back = drain.admit(&s, end + e + kPeerResumeLateUS);
+    CHECK(back.phase == Phase::Returning);
+    drain.released(back, false, true, back.sent + 7000);
+    CHECK(drain.stats.returning == 1);
+    CHECK(drain.admit(&s, end + 2 * e - 8001).phase == Phase::Leaving);
+    CHECK(drain.admit(&s, end + 2 * e - 8000).phase == Phase::Hold);
+    CHECK(drain.admit(&s, end + 2 * e - 7800).phase == Phase::Hold);
+    CHECK(drain.stats.drains == 1 && drain.stats.leaving == 3);
+    ++s.sequenceChanges;
+    CHECK(drain.admit(&s, end + 4 * e - 7000).phase == Phase::Leaving);
+    drain.released(tail, false, true, end + 4 * e);
+    CHECK(drain.extra_us(end + 4 * e) == 0);
+    CHECK(drain.admit(&s, t + kPeerScheduleStaleUS).phase == Phase::Unknown);
+    CHECK(drain.admit(nullptr, t + kPeerScheduleStaleUS).phase == Phase::Unknown);
+}
+
+void he80() {
+    for (unsigned ch : {6u, 36u, 44u, 149u}) {
+        CHECK(awdl_he80_ready(true, ch, 80, true) == (ch == 44 || ch == 149));
+        CHECK(!awdl_he80_ready(false, ch, 80, true));
+        CHECK(!awdl_he80_ready(true, ch, 40, true));
+        CHECK(!awdl_he80_ready(true, ch, 80, false));
+    }
+    RxDescInfo d{};
+    d.data_rate = HwRateV1::HeNss2Mcs0 + 10;
+    d.bw = 2;
+    CHECK(received_he80(d));
+    d.bw = 1;
+    CHECK(!received_he80(d));
+    d.bw = 2;
+    d.icv_err = true;
+    CHECK(!received_he80(d));
+    d.icv_err = false;
+    d.data_rate = HwRateV1::VhtNss2Mcs0 + 9;
+    CHECK(!received_he80(d));
+}
+} // namespace
+
+void test_awdl_tuning() {
+    capability_maps();
+    rate_probe();
+    schedule(44);
+    schedule(149);
+    he80();
+}

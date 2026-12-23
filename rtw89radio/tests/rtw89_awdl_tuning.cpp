@@ -2,6 +2,7 @@
 #include "rtw_station_awdl.h"
 #include "rtw89_rx.h"
 #include <array>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -132,6 +133,21 @@ void rate_probe() {
 }
 
 void rate_loss_patterns() {
+    // Exercise every position, including the shared window reset. Dropping
+    // one frame after recovery must not inherit the previous failure.
+    for (unsigned offset = 0; offset < 16; ++offset) {
+        Link trial;
+        trial.run(Probe::kWarmup, Probe::kBase);
+        trial.run(Probe::kProbes + offset, Probe::kFast);
+        trial.done(trial.submit(), false);
+        CHECK(trial.probe.fast());
+        trial.done(trial.submit(), false);
+        CHECK(!trial.probe.fast() && trial.probe.stats.backed_off == 1);
+        trial.run(Probe::kCooldown + Probe::kWarmup, Probe::kBase);
+        trial.run(Probe::kProbes, Probe::kFast);
+        trial.done(trial.submit(), false);
+        CHECK(trial.probe.fast());
+    }
     Link l;
     l.run(Probe::kWarmup, Probe::kBase);
     for (unsigned n = 0; n < 6; ++n) {
@@ -222,6 +238,44 @@ void he80() {
     d.icv_err = false;
     d.data_rate = HwRateV1::VhtNss2Mcs0 + 9;
     CHECK(!received_he80(d));
+
+    // Exercise the actual 12-bit rate / 3-bit bandwidth descriptor path.
+    // Count only MCS 0..11 on the two supported HE streams at 80 MHz.
+    RxDescShortV2 raw{};
+    std::array<uint8_t, sizeof(RxDescLongV2) + sizeof(RxDescPhyRptV2)> rx{};
+    const auto decode = [&] {
+        std::memcpy(rx.data(), &raw, sizeof(raw));
+        return query_rxdesc_v2(rx.data());
+    };
+    for (uint32_t bw = 0; bw < 8; ++bw) {
+        for (uint32_t rate = 0; rate < 4096; ++rate) {
+            raw.dword4 = (rate << 20) | (bw << 12);
+            const auto decoded = decode();
+            const bool he = (rate >= 0x300 && rate <= 0x30b) || (rate >= 0x320 && rate <= 0x32b);
+            CHECK(received_he80(decoded) == (bw == 2 && he));
+        }
+    }
+    raw.dword4 = (0x329u << 20) | (2u << 12);
+    raw.dword3 = kBeRxdCrc32Err;
+    CHECK(!received_he80(decode()));
+
+    // The receive advertisement must not unlock HE transmission. The VHT
+    // probe's exact two-stream rate must fit both fields of the TXWD.
+    std::array<uint8_t, 1500> frame{};
+    frame[0] = 0x88;
+    CHECK(!build_tx_mpdu_desc(frame, HwRateV1::HeNss2Mcs0, 2, false));
+    auto tx = build_tx_mpdu_desc(frame, Probe::kFast, 2, false);
+    CHECK(tx && !tx->no_ack && tx->use_rate);
+    tx->agg_en = true;
+    TxWdBodyV2 body{};
+    TxWdInfoV2 info{};
+    std::array<uint8_t, sizeof(body) + sizeof(info)> wd{};
+    fill_txdesc_v2(*tx, wd.data());
+    std::memcpy(&body, wd.data(), sizeof(body));
+    std::memcpy(&info, wd.data() + sizeof(body), sizeof(info));
+    CHECK(((body.dword7 >> 16) & 0xfffu) == 0x228u);
+    CHECK(((body.dword7 >> 28) & 7u) == 2u);
+    CHECK(((info.dword1 >> 16) & 0xfffu) == 0x228u);
 }
 } // namespace
 

@@ -215,11 +215,14 @@ public:
             // Use the same Intel window as the base ladder after proving
             // the rate, but bail out after two consecutive exhausted MPDUs.
             // An isolated drop must not cost thousands of good frames.
+            // RateLadder clears its streak at the end of each 16-frame
+            // window. The two-loss guard must also catch 15/16 and 16/17.
             feedback_.note(ok, true);
-            if (feedback_.step != kFastStep || feedback_.consec_fail >= 2) {
+            if (feedback_.step != kFastStep || (!ok && last_failed_)) {
                 fallback();
                 return true;
             }
+            last_failed_ = !ok;
             if (!ok) return true;
             sample_.add(t, now);
             if (sample_.count == 512) {
@@ -261,7 +264,7 @@ private:
         ++epoch_;
         clean_ = sent_ = acked_ = slow_ = 0;
         cooldown_ = cooldown;
-        fast_ = false;
+        fast_ = last_failed_ = false;
         reference_ = sample_ = {};
     }
     void fallback() {
@@ -275,7 +278,7 @@ private:
     uint64_t epoch_ = 1, generation_ = 0, heard_ = 0;
     unsigned clean_ = 0, sent_ = 0, acked_ = 0, slow_ = 0, cooldown_ = 0, penalty_ = 0;
     uint8_t cap_ = 0;
-    bool fast_ = false;
+    bool fast_ = false, last_failed_ = false;
     awdl::RateLadder feedback_{};
     Pace reference_, sample_;
 };

@@ -135,9 +135,9 @@ struct Lab {
         dev.sta_join_update(p);
     }
     void connect() { join(); CHECK(dev.sta_associated(7,2)); }
-    void released() {
+    void released(size_t expected_drains = 1) {
         const size_t n = cmds.size();
-        CHECK(n >= 3 && drains == 1);
+        CHECK(n >= 3 && drains == expected_drains);
         const auto& down = cmds[n-3];
         CHECK(down.cls == 8 && down.fn == 0 && (down.word(0) & 0x1ff) == 0x102);
         const auto& clear = cmds[n-2];
@@ -149,7 +149,7 @@ struct Lab {
         CHECK(ports.empty() || !ports.back().value);
         const auto m = ports.size();
         dev.sta_leave();
-        CHECK(cmds.size() == n && ports.size() == m && drains == 1);
+        CHECK(cmds.size() == n && ports.size() == m && drains == expected_drains);
     }
 };
 void identities() {
@@ -383,9 +383,32 @@ void common_station(uint8_t primary, uint8_t center) {
     sta.on_ethernet(tx.data(),tx.size());
     CHECK(l.sent.size() == before+1 && (l.sent.back()[1] & 3) == 1);
     CHECK(std::equal(tx.begin()+12,tx.end(),l.sent.back().end()-(tx.size()-12)));
+    // Service "rejoin" uses the shared station's five-second retry, not
+    // another radio start. Do not reuse a beacon, association or TAP state.
+    sta.rejoin("gateway not responding");
+    CHECK(sta.state() == State::Failed && !tap_up && l.drains == 1);
+    sta.tick(6003000);
+    CHECK(sta.state() == State::Failed && !tap_up);
+    sta.tick(6004000);
+    CHECK(sta.state() == State::Listening && !tap_up);
+    feed(beacon(primary,center));
+    sta.tick(6005000); sta.tick(6006000);
+    CHECK(sta.state() == State::Authenticating && l.sent.back()[0] == 0xb0);
+    feed(auth());
+    sta.tick(6007000);
+    CHECK(sta.state() == State::Associating && l.sent.back()[0] == 0);
+    feed(assoc());
+    CHECK(sta.state() == State::Running && tap_up);
+    CHECK(l.dev.sta_params().width == 80 && l.dev.sta_params().channel == primary);
+    tap_rx.clear();
+    feed(data(true));
+    CHECK(tap_rx == eth(self,other));
+    const auto after = l.sent.size();
+    sta.on_ethernet(tx.data(),tx.size());
+    CHECK(l.sent.size() == after + 1 && (l.sent.back()[1] & 3) == 1);
     sta.stop();
     CHECK(!tap_up && !l.dev.fatal());
-    l.released();
+    l.released(2);
 }
 } // namespace
 int main() {
@@ -399,5 +422,6 @@ int main() {
         common_station(44,42);
         common_station(149,155);
         std::cout << "PASS shared WifiStation, simulated AP (44/149) and in-memory TAP\n";
+        std::cout << "PASS same-channel rejoin, TAP down/up and two-way data after rejoin (44/149)\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

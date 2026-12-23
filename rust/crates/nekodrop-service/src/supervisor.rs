@@ -152,6 +152,32 @@ enum Work {
     Return,
     Switch(bool),
 }
+
+/// At most one repair of each kind per fixed-channel radio launch. A fresh
+/// association/child process is not sufficient proof that the repair worked.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Repair {
+    #[default]
+    Available,
+    Waiting(Instant),
+    Used,
+}
+impl Repair {
+    fn waiting(self) -> bool {
+        matches!(self, Self::Waiting(_))
+    }
+    fn expired(self, now: Instant, timeout: Duration) -> bool {
+        matches!(self, Self::Waiting(start) if now.saturating_duration_since(start) >= timeout)
+    }
+}
+
+#[derive(Default)]
+struct FixedLink {
+    gateway: Repair,
+    awdl: Repair,
+    missing: bool,
+}
+
 struct SupervisorRuntime {
     epoch: u64,
     generation: u64,
@@ -203,6 +229,7 @@ struct SupervisorRuntime {
     gateway: Option<std::net::Ipv4Addr>,
     answered: HashSet<std::net::Ipv4Addr>,
     failures: u32,
+    fixed: FixedLink,
     yield_until: Option<Instant>,
     scan: Vec<WifiAp>,
     rows: Vec<WifiAp>,
@@ -269,6 +296,7 @@ impl SupervisorRuntime {
             gateway: None,
             answered: HashSet::new(),
             failures: 0,
+            fixed: FixedLink::default(),
             yield_until: None,
             scan: vec![],
             rows: vec![],

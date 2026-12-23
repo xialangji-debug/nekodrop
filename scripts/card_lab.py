@@ -162,6 +162,23 @@ def handoff(r):
                  "peer observes TX","send + peer opens file","receive + open file",
                  "Wi-Fi returned","sleep / resume","reviewed redacted report"]:
         print("- [ ]",step)
+    if r["key"] == "PCI:10EC:8922":
+        print("\nOpt-in same-channel build only (docs/RTL8922AE.md):")
+        for step in ["matched engine + radio, firmware hashes, AP channel / width",
+                     "only station uplink; default HTTPS during send AND receive",
+                     "unchanged file returned; SHA-256, bytes and duration per direction",
+                     "recovery markers; native Wi-Fi and routing after hand-back"]:
+            print("- [ ]",step)
+
+
+# Only the service emits these exact markers, never pass through daemon text.
+FIXED_MARKERS = {
+    "start", "gateway-rejoin", "gateway-recovered", "gateway-timeout",
+    "gateway-missing", "gateway-silent", "awdl-restart", "awdl-recovered",
+    "awdl-exit", "awdl-timeout", "radio-exit", "start-timeout",
+    "association-timeout", "unsupported", "other-fault", "resume", "handback",
+}
+FIXED_LINE = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?rtw8922-sta: ([a-z-]+)")
 
 
 def progress(path):
@@ -169,6 +186,14 @@ def progress(path):
     state = {"firmware_alive":False, "channel":None, "awdl_rx":False}
     with path.open(encoding="utf-8-sig", errors="replace") as lines:
         for line in lines:
+            marker = FIXED_LINE.fullmatch(line.rstrip("\r\n"))
+            if marker and marker[1] in FIXED_MARKERS:
+                if marker[1] == "start":
+                    state.update(firmware_alive=False, channel=None, awdl_rx=False, rtw8922_sta=[])
+                events = state.setdefault("rtw8922_sta", [])
+                events.append(marker[1])
+                del events[:-16]
+                continue
             if "radio: firmware alive" in line:
                 state.update(firmware_alive=True, channel=None, awdl_rx=False)
             ready = re.search(r"radio: ready on channel (\d+)\b", line)
@@ -178,6 +203,8 @@ def progress(path):
                 state["awdl_rx"] = True
     state["next"] = ("confirm_tx_on_peer" if state["awdl_rx"] else
                      "awdl_rx" if state["channel"] else "check_radio_start")
+    if "handback" in state.get("rtw8922_sta", []):
+        state["next"] = "verify_windows_wifi"
     state["scope"] = "Log markers only. False means not observed. Verify both transfers and Windows Wi-Fi separately."
     return state
 

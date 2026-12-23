@@ -594,6 +594,26 @@ jobs:
       - name: SHA-256
         shell: pwsh
         run: Get-ChildItem build\nekodrop-*-setup.exe | Get-FileHash -Algorithm SHA256 | Format-List
+      # A reviewer can inspect the exact staged components without running
+      # Setup or replacing an installed service. Not a portable installation.
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.rtw8922_sta
+        with:
+          name: rtw8922-staged-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            build/stage/nekodrop-engine.exe
+            build/stage/radio/nekodrop-radio-rtw89.exe
+            build/stage/radio/firmware/rtw8922a_fw*.bin
+            build/stage/awdl/awdld.exe
+            build/stage/awdl/wintun.dll
+            build/stage/licenses/nekodrop-GPL-2.0.txt
+            build/stage/licenses/rtlwifi-firmware.txt
+            build/stage/licenses/awdld-GPL-3.0.txt
+            build/stage/licenses/airdrop-engine-MIT.txt
+            build/stage/licenses/wintun.txt
+            build/stage/licenses/winawdl-MIT.txt
       - uses: actions/upload-artifact@v4
         id: upload-unsigned
         with:

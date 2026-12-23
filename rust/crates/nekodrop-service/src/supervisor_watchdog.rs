@@ -114,6 +114,23 @@ impl SupervisorInner {
         // A lost firmware ACK can leave the second identity partially applied.
         // Return the card through the normal stop path instead of retrying it.
         if self.fixed_concurrent() {
+            // Stable markers for the offline card lab. Do not include the
+            // process message, network name, addresses or config path.
+            if self.fixed_station_active() {
+                let reason = match self.detail.as_str() {
+                    "radio exited" => "radio-exit",
+                    "awdld exited" => "awdl-exit",
+                    "radio startup timed out" => "start-timeout",
+                    "RTL8922AE Wi-Fi association timed out" => "association-timeout",
+                    "RTL8922AE Wi-Fi gateway unavailable" if self.rt.fixed.missing => "gateway-missing",
+                    "RTL8922AE Wi-Fi gateway unavailable" => "gateway-silent",
+                    "RTL8922AE Wi-Fi rejoin timed out" => "gateway-timeout",
+                    "RTL8922AE AWDL reconnect timed out" => "awdl-timeout",
+                    "RTL8922AE cannot keep the current Wi-Fi connection" => "unsupported",
+                    _ => "other-fault",
+                };
+                self.note(format!("rtw8922-sta: {reason}"));
+            }
             self.rt.hold = true;
         }
         if self.rt.hold || self.rt.retries >= 5 {
@@ -170,6 +187,7 @@ impl SupervisorInner {
         if self.fixed_concurrent() {
             // Windows may have selected another AP after sleep. Give it the card
             // instead of replaying a stale association or retaking it on a BLE wake.
+            self.note("rtw8922-sta: resume");
             self.mode(NetMode::Off);
         } else if self.rt.retained {
             self.stop()
@@ -252,6 +270,19 @@ impl SupervisorInner {
         }
         if self.state != RadioState::On {
             return;
+        }
+        if self.fixed_station_active() {
+            // Includes the radio's 15 s join window, 20 s after association
+            // before probing and one probe interval. A missing route or a
+            // new silent gateway must not extend a repair indefinitely.
+            if self.rt.fixed.gateway.expired(now, seconds(50)) {
+                self.fault("RTL8922AE Wi-Fi rejoin timed out".into(), now);
+                return;
+            }
+            if self.rt.fixed.awdl.expired(now, seconds(15)) {
+                self.fault("RTL8922AE AWDL reconnect timed out".into(), now);
+                return;
+            }
         }
         // The pinned RTL8922AE experiment cannot scan for another AP. Allow
         // the radio's 15 s association attempt, but do not hold the card forever.
@@ -447,6 +478,12 @@ impl Supervisor {
                 }
                 Client { attached } => {
                     s.awdl_attached = *attached;
+                    if *attached && s.fixed_station_active() && s.rt.fixed.awdl.waiting()
+                        && !s.rt.fixed.awdl.expired(now, seconds(15))
+                    {
+                        s.rt.fixed.awdl = Repair::Used;
+                        s.note("rtw8922-sta: awdl-recovered");
+                    }
                     s.rt.version += 1
                 }
                 FactoryMac { mac } => {
@@ -670,7 +707,7 @@ impl Supervisor {
         let radio = need && self.hw.alive(true);
         let mut awdl = need && self.hw.alive(false);
         let start = {
-            let s = self.lock();
+            let mut s = self.lock();
             // RTL8821 family radios can apply PHY/RF tables for ~50 s before they
             // announce ready; awdld times out after ~15 s waiting for that
             // greeting, so start it only once the radio is ready. Faster cards
@@ -683,7 +720,7 @@ impl Supervisor {
                         | crate::card_catalog::ChipKind::Plugin  // nekodrop: plugin card, same slow start
                 )
             });
-            need && radio
+            let can_start = need && radio
                 && !awdl
                 && (s.state == RadioState::On
                     || s.state == RadioState::Starting
@@ -691,8 +728,26 @@ impl Supervisor {
                         && !slow_start)
                 && s.rt.switch.is_none()
                 && !s.rt.retained
-                && s.rt.retry_at.is_none()
-                && !s.rt.awdl_started
+                && s.rt.retry_at.is_none();
+            // An exited AWDL child need not take down the user's working
+            // Internet link. Retry just that child once, and require a new
+            // pipe attachment. Never race an explicit return or a wake.
+            if can_start
+                && s.rt.awdl_started
+                && s.fixed_station_active()
+                && s.rt.wanted && s.rt.pending.is_none() && s.rt.woke.is_none()
+                && s.state == RadioState::On && s.wifi == "connected"
+                && s.rt.confirmed && s.rt.failures == 0
+                && s.rt.fixed.awdl == Repair::Available
+                && !s.rt.fixed.gateway.waiting()
+            {
+                s.rt.fixed.awdl = Repair::Waiting(now);
+                s.awdl_attached = false;
+                s.note("rtw8922-sta: awdl-restart");
+                true
+            } else {
+                can_start && !s.rt.awdl_started
+            }
         };
         if start {
             match self.start_awdl() {

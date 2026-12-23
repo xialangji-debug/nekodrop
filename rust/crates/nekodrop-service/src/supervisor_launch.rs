@@ -465,6 +465,8 @@ impl Supervisor {
             s.rt.station = id.is_some();
             if fixed_sta {
                 // Do not inherit liveness evidence from a previous Windows network.
+                s.rt.fixed = FixedLink::default();
+                s.note("rtw8922-sta: start");
                 s.rt.failures = 0;
                 s.rt.gateway = None;
                 s.rt.answered.clear();

@@ -362,23 +362,35 @@ impl Supervisor {
         if s.rt.epoch != g || s.rt.joined != Some(joined) {
             return;
         }
+        let fixed = s.fixed_station_active();
         let alive = matches!(reply, Gateway::Alive(_));
         match reply {
             Gateway::Missing => {
                 if now.saturating_duration_since(joined) <= Duration::from_secs(90) {
                     return;
                 }
+                if fixed {
+                    s.rt.fixed.missing = true;
+                }
             }
             Gateway::Alive(ip) | Gateway::Silent(ip) => {
                 if s.rt.gateway != Some(ip) {
                     s.rt.gateway = Some(ip);
+                    s.rt.fixed.missing = false;
                     s.rt.failures = 0
                 }
                 if alive {
                     s.rt.answered.insert(ip);
                     s.rt.failures = 0;
+                    if fixed {
+                        s.rt.fixed.missing = false;
+                        if s.rt.fixed.gateway.waiting() {
+                            s.rt.fixed.gateway = Repair::Used;
+                            s.note("rtw8922-sta: gateway-recovered");
+                        }
+                    }
                     if !s.rt.confirmed {
-                        if !s.fixed_station_active() {
+                        if !fixed {
                             let ssid = s.ssid.clone();
                             let manual = s.rt.manual;
                             s.rt.known.confirm_connection(&ssid, manual, now_ms());
@@ -394,10 +406,24 @@ impl Supervisor {
             s.rt.failures += 1;
             if s.rt.retained && s.rt.failures >= 4 {
                 s.stop()
-            } else if s.rt.failures >= 4 && s.fixed_station_active() {
-                // Prefer Windows recovery to rejoining/relaunching an experimental
-                // radio over and over while the host has no usable gateway.
-                s.fault("RTL8922AE Wi-Fi gateway unavailable".into(), now);
+            } else if s.rt.failures >= 4 && fixed {
+                // Use the same WifiStation command as Intel/MediaTek, but never
+                // reset the whole radio. Only retry a previously working link
+                // with a route, once. The watchdog bounds even a lost command.
+                if s.rt.fixed.gateway == Repair::Available
+                    && !s.rt.fixed.missing
+                    && !s.rt.fixed.awdl.waiting()
+                    && s.rt.confirmed
+                    && s.wifi == "connected"
+                {
+                    s.rt.fixed.gateway = Repair::Waiting(now);
+                    s.rt.failures = 0;
+                    s.rt.confirmed = false;
+                    s.note("rtw8922-sta: gateway-rejoin");
+                    s.rt.commands.push_back("rejoin".into());
+                } else {
+                    s.fault("RTL8922AE Wi-Fi gateway unavailable".into(), now);
+                }
             } else if s.rt.failures == 4 {
                 s.note("the gateway does not answer; joining Wi-Fi again");
                 s.rt.commands.push_back("rejoin".into())

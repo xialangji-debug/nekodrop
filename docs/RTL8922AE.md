@@ -25,6 +25,20 @@ experimental engine and radio together. This is not a signed release.
    sleep/resume the experimental station gives the adapter back instead of replaying a
    stale connection. Select Concurrent again after Windows reconnects.
 
+Four consecutive misses from a previously responsive gateway with a route trigger
+one same-AP rejoin through the shared station code. This can briefly interrupt Wi-Fi.
+The gateway must respond within 50 seconds. If only the AWDL process exits while the
+station is healthy, the service can restart that child once, requiring a new radio
+pipe attachment within 15 seconds. Neither path retries the whole radio. A repeated
+failure, timeout or radio exit returns the card to Windows. Gateway reachability is
+not proof of Internet access.
+
+Use `dev.ps1 status` on a single-run service log locally. The `rtw8922_sta` field
+lists only known event tags; `handback` means that return was requested, not that
+Windows has reconnected. Verify normal routing separately. Do not publish raw logs.
+The manual CI build also exposes an `rtw8922-staged-*` inspection artifact: compare
+its hashes with the installer job. It is not an installer or a drop-in update.
+
 An earlier 44/80 MHz prototype completed AirDrop transfers in both directions with an
 iPhone and kept Internet access during reception, without a second uplink. An earlier
 attempt stopped before a file offer. This is not a benchmark or hardware validation of

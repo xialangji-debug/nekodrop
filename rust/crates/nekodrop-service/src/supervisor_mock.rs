@@ -945,12 +945,200 @@ mod rtw8922_tests {
     #[test]
     fn previously_responsive_gateway_stops_answering() {
         let (s, h, t) = running(true);
+        stalled_gateway(&s, &h, t);
+        assert_stopped(&s, &h, t + sec(80), 1);
+    }
+
+    fn stalled_gateway(s: &Supervisor, h: &MockHardwareBackend, t: Instant) {
         s.tick(t + sec(20));
         h.state().silent = true;
         for dt in [35, 50, 65, 80] {
             s.tick(t + sec(dt));
         }
-        assert_stopped(&s, &h, t + sec(80), 1);
+        h.ordered(&["ping", "dns", "rejoin"]);
+        assert!(s.lock().rt.fixed.gateway.waiting());
+        assert!(h.state().proxy);
+    }
+
+    #[test]
+    fn gateway_rejoins_the_same_ap_once_then_hands_back_on_recurrence() {
+        for ch in [44, 149] {
+            let (s, h, t) = menu(ch);
+            if ch == 149 { s.lock().config.pin_channel = ch; }
+            select(&s, &h, t, ch);
+            let at = t + sec(1);
+            stalled_gateway(&s, &h, at);
+            for (dt, state) in [(81, "failed"), (87, "associating"), (89, "connected")] {
+                h.line(&format!("event: wifi {state}"));
+                s.tick(at + sec(dt));
+            }
+            // A reconnect event is not proof of gateway reachability.
+            assert!(s.lock().rt.fixed.gateway.waiting());
+            h.state().silent = false;
+            s.tick(at + sec(109));
+            assert!(s.lock().rt.fixed.gateway == Repair::Used);
+            assert_eq!(s.snapshot()["channel"], ch);
+            assert_eq!(s.snapshot()["wifi"], "connected");
+            assert_eq!(s.state(), RadioState::On);
+            h.state().silent = true;
+            for dt in [124, 139, 154, 169] {
+                s.tick(at + sec(dt));
+            }
+            assert_stopped(&s, &h, at + sec(169), 1);
+            let m = h.state();
+            assert_eq!(m.ops.iter().filter(|o| *o == "rejoin").count(), 1);
+            assert_eq!(m.ops.iter().filter(|o| *o == "awdld").count(), 1);
+            assert!(!m.ops.iter().any(|o| o.starts_with("scan")));
+        }
+    }
+
+    #[test]
+    fn rejoin_deadline_covers_lost_command_and_renewed_dhcp_grace() {
+        for lost_route in [false, true] {
+            let (s, h, t) = running(true);
+            stalled_gateway(&s, &h, t);
+            if lost_route {
+                h.line("event: wifi failed");
+                s.tick(t + sec(81));
+                h.state().no_gateway = true;
+                h.line("event: wifi connected");
+                s.tick(t + sec(90));
+            }
+            for dt in [95, 110, 125, 129] {
+                s.tick(t + sec(dt));
+                assert!(h.state().proxy);
+            }
+            s.tick(t + sec(130));
+            assert_eq!(s.snapshot()["detail"], "RTL8922AE Wi-Fi rejoin timed out");
+            assert_stopped(&s, &h, t + sec(130), 1);
+        }
+    }
+
+    #[test]
+    fn a_missing_route_is_not_a_silent_ap() {
+        let (s, h, t) = running(true);
+        s.tick(t + sec(20));
+        h.state().no_gateway = true;
+        s.tick(t + sec(91));
+        h.state().no_gateway = false;
+        h.state().silent = true;
+        for dt in [106, 121, 136] {
+            s.tick(t + sec(dt));
+        }
+        assert_stopped(&s, &h, t + sec(136), 1);
+        assert!(!h.state().ops.iter().any(|o| o == "rejoin"));
+    }
+
+    #[test]
+    fn awake_with_repair_pending_returns_without_reacquiring_the_radio() {
+        let (s, h, t) = running(true);
+        stalled_gateway(&s, &h, t);
+        for dt in [81, 88, 200] {
+            s.woke(t + sec(dt));
+            s.tick(t + sec(dt));
+        }
+        assert_eq!(s.state(), RadioState::Off);
+        assert_eq!(s.snapshot()["effectiveMode"], "off");
+        let m = h.state();
+        assert!(!m.proxy && !m.radio && !m.awdl);
+        for op in ["radio", "rejoin", "release", "vendor"] {
+            assert_eq!(m.ops.iter().filter(|v| *v == op).count(), 1, "{op}");
+        }
+    }
+
+    #[test]
+    fn awdl_exit_on_working_station_restarts_only_the_child_once() {
+        let (s, h, t) = menu(44);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let s = s.with_log_callback(Arc::new(move |text| {
+            if let Some(tag) = text.strip_prefix("rtw8922-sta: ") {
+                sink.lock().unwrap().push(tag.to_owned());
+            }
+        }));
+        select(&s, &h, t, 44);
+        s.tick(t + sec(21));
+        h.state().awdl = false;
+        s.tick(t + sec(22));
+        assert!(!s.lock().awdl_attached);
+        assert!(h.state().awdl);
+        h.line("client connected (shm=1)");
+        s.tick(t + sec(24));
+        s.tick(t + sec(80));
+        assert!(s.lock().awdl_attached);
+        assert!(s.lock().rt.fixed.awdl == Repair::Used);
+        assert_eq!(s.snapshot()["wifi"], "connected");
+        assert!(h.state().proxy);
+        h.state().awdl = false;
+        s.tick(t + sec(81));
+        assert_stopped(&s, &h, t + sec(81), 1);
+        assert_eq!(h.state().ops.iter().filter(|v| *v == "awdld").count(), 2);
+        assert_eq!(lines.lock().unwrap().as_slice(), [
+            "start", "awdl-restart", "awdl-recovered", "awdl-exit", "handback"
+        ]);
+    }
+
+    #[test]
+    fn awdl_restart_requires_a_fresh_attachment_before_deadline() {
+        for late_event in [false, true] {
+            let (s, h, t) = menu(44);
+            select(&s, &h, t, 44);
+            s.tick(t + sec(21));
+            h.state().awdl = false;
+            s.tick(t + sec(22));
+            s.tick(t + sec(36));
+            assert!(h.state().proxy);
+            if late_event { h.line("client connected"); }
+            s.tick(t + sec(37));
+            assert_eq!(s.snapshot()["detail"], "RTL8922AE AWDL reconnect timed out");
+            assert_stopped(&s, &h, t + sec(37), 1);
+        }
+    }
+
+    #[test]
+    fn awdl_exit_does_not_retry_during_wake_or_gateway_trouble() {
+        for case in ["wake", "unconfirmed", "silent", "radio-exit", "stop"] {
+            let (s, h, t) = menu(44);
+            select(&s, &h, t, 44);
+            if case != "unconfirmed" { s.tick(t + sec(21)); }
+            let end = t + sec(39);
+            match case {
+                "wake" => s.woke(end),
+                "silent" => { h.state().silent = true; s.tick(t + sec(36)); }
+                "radio-exit" => h.state().radio = false,
+                "stop" => { s.dispatch(1, &json!({"do":"mode","mode":"off"}), end); }
+                _ => {}
+            }
+            h.state().awdl = false;
+            s.tick(end);
+            assert!(!h.state().proxy, "{case}");
+            assert_eq!(h.state().ops.iter().filter(|v| *v == "awdld").count(), 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn four_hours_of_virtual_probes_do_not_retake_the_card() {
+        for ch in [44, 149] {
+            let (s, h, t) = menu(ch);
+            if ch == 149 { s.lock().config.pin_channel = ch; }
+            select(&s, &h, t, ch);
+            for i in 0..960 {
+                let now = t + sec(21 + i * 15);
+                // Three missed probes at a time, with a success in between.
+                h.state().silent = i % 97 >= 94;
+                if i % 30 == 0 {
+                    s.dispatch(1, &json!({"do":"touch"}), now);
+                    s.dispatch(1, &json!({"do":"transfer-done"}), now);
+                }
+                s.tick(now);
+                assert_eq!(s.state(), RadioState::On);
+                assert_eq!(s.snapshot()["channel"], ch);
+            }
+            let m = h.state();
+            assert_eq!(m.ops.iter().filter(|op| *op == "ping").count(), 960);
+            assert!(!m.ops.iter().any(|op| op == "rejoin" || op == "vendor"));
+            assert!(m.radio && m.proxy && m.awdl);
+        }
     }
 
     #[test]

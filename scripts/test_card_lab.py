@@ -32,6 +32,25 @@ class Lab(unittest.TestCase):
             log.write_text("radio: ready on channel 44\nrx: 5 frames, 1 awdl\nradio: ready on channel 6\n")
             self.assertEqual(lab.progress(log)["next"], "awdl_rx")
 
+    def test_fixed_station_markers_are_bounded_and_do_not_echo_log_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory)/"run.log"
+            log.write_text("rtw8922-sta: start\nradio: ready on channel 44\nrx: 5 frames, 1 awdl\n"
+                           "rtw8922-sta: awdl-exit\nrtw8922-sta: handback\n"
+                           "2026-01-01 11:22:33 rtw8922-sta: start\nradio: ready on channel 149\n"
+                           "radio: rtw8922-sta: awdl-exit\nrtw8922-sta: private-text\n"
+                           "rtw8922-sta: awdl-exit private-text\n"
+                           "rtw8922-sta: gateway-rejoin\nrtw8922-sta: gateway-recovered\n"
+                           "rtw8922-sta: resume\nrtw8922-sta: handback\n")
+            result = lab.progress(log)
+            self.assertEqual(result["rtw8922_sta"],
+                             ["start", "gateway-rejoin", "gateway-recovered", "resume", "handback"])
+            self.assertEqual(result["next"], "verify_windows_wifi")
+            self.assertFalse(result["awdl_rx"])
+            self.assertNotIn("private-text", json.dumps(result))
+            log.write_text("rtw8922-sta: awdl-restart\n"*100)
+            self.assertLessEqual(len(lab.progress(log)["rtw8922_sta"]), 16)
+
     def test_scaffold(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"lab-demo"

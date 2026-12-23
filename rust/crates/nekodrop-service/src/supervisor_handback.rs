@@ -21,6 +21,9 @@ impl Supervisor {
         let (card, traits, cfg, before, preferred, reconnect, taken) = {
             let mut s = self.lock();
             s.rt.generation += 1;
+            if s.fixed_station_active() {
+                s.note("rtw8922-sta: handback");
+            }
             s.rt.station = false;
             s.rt.retained = false;
             let preferred =

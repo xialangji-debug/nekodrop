@@ -256,7 +256,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Rust nekodrop-cli manifest verification failed
     }
     'PASS: packaged RTL8922AE station / RTL8922AE-VS On-Demand'
     # Identify the exact staged pair and check all firmware against the pinned downloads.
-    foreach ($file in 'nekodrop-engine.exe', 'radio\nekodrop-radio-rtw89.exe') {
+    foreach ($file in 'nekodrop-engine.exe', 'radio\nekodrop-radio-rtw89.exe',
+                     'awdl\awdld.exe', 'awdl\wintun.dll') {
       $sha = (Get-FileHash -LiteralPath "$stage\$file" -Algorithm SHA256).Hash
       "RTW89 staged SHA256 $sha $file"
     }

@@ -1,5 +1,15 @@
 [
   [
+    "PCI\\VEN_10EC&DEV_8922&SUBSYS_892210EC&REV_01",
+    "listed",
+    "RTL8922AE"
+  ],
+  [
+    "PCI\\VEN_10EC&DEV_892B",
+    "listed",
+    "RTL8922AE-VS"
+  ],
+  [
     "PCI\\VEN_8086&DEV_4D40&SUBSYS_00948086&REV_10",
     "L2"
   ],

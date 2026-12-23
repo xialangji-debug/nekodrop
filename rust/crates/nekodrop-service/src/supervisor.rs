@@ -964,9 +964,17 @@ impl Supervisor {
             "high-throughput" if s.fixed_concurrent() => {
                 // Native settings only. Never persist a trial or take down
                 // the station to toggle an AWDL advertisement.
-                if s.fixed_he80_ready() {
-                    if let Some(value) = on {
-                        s.rt.fixed.he80_request = (value != s.rt.he).then_some(value);
+                if let Some(value) = on {
+                    // Record intent separately from the child starting or
+                    // receiving HE. Never log the command or its contents.
+                    s.note(if value { "rtw8922-sta: he-request" } else { "rtw8922-sta: vht-request" });
+                    if !s.fixed_he80_ready() {
+                        s.note("rtw8922-sta: phy-not-ready");
+                    } else if value == s.rt.he {
+                        s.rt.fixed.he80_request = None;
+                        s.note("rtw8922-sta: phy-unchanged");
+                    } else {
+                        s.rt.fixed.he80_request = Some(value);
                     }
                 }
                 return replies;

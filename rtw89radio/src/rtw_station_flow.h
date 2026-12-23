@@ -68,9 +68,9 @@ private:
 // Time from a blocked head-of-line decision to the next poll iteration,
 // including useful RX and station work. Not a measure of radio airtime.
 struct AwdlWait {
-    enum class Reason { None, PeerAway, Full };
+    enum class Reason { None, PeerAway, Full, Recovery };
     Reason reason = Reason::None;
-    uint64_t since = 0, peer_us = 0, full_us = 0;
+    uint64_t since = 0, peer_us = 0, full_us = 0, recovery_us = 0;
 
     void block(Reason why, uint64_t now) {
         reason = why;
@@ -80,6 +80,7 @@ struct AwdlWait {
         if (now >= since) {
             if (reason == Reason::PeerAway) peer_us += now - since;
             if (reason == Reason::Full) full_us += now - since;
+            if (reason == Reason::Recovery) recovery_us += now - since;
         }
         reason = Reason::None;
     }

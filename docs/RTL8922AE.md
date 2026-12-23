@@ -59,7 +59,11 @@ traffic cannot renew it. AWDL keeps the negotiated Block Ack window (up to 60
 in flight), peer capability checks, A-MSDU pairing and report-driven rate ladder.
 Only with the station active, sliding the RX window immediately drains the
 newly contiguous prefix, just like a BAR. Each buffered MPDU keeps its own
-40 ms deadline: multiple expired holes do not wait for successive timers.
+arrival time. The shared RX policy waits 40 ms, or 20 ms when a window
+of at least eight is 75% full. The bounded scan uses the same pressure
+sample, releases through the last expired frame and leaves younger frames
+beyond another hole queued. Multiple expired holes do not need successive
+timers.
 The TX path checks the existing ACH0 limit before constructing an aggregate
 and still publishes pending descriptors and polls both completion sources.
 It neither changes the negotiated window nor consumes a sequence on a wait.
@@ -111,11 +115,25 @@ Only on the experimental fixed 80 MHz station, on 44 or 149:
   Repeated failed trials extend cooldown from 2048 to at most 32768 MCS 7
   ACKs. Performance feedback compares queue service, not file
   throughput. No new rate for station data, single frames or short replies.
+- **First batch.** Seed the existing bulk detector before sending the first
+  payload. After six submitted payloads, stop draining the batch, publish
+  descriptors and poll for RX before requesting Block Ack. A known-away
+  schedule can defer the first request and further bulk payloads for up to
+  450 ms. As before, the request timer starts when the request is built.
+  Never advance a sequence or dequeue a payload that has not been submitted.
 - **Peer schedule.** Keep the usual pause 6 ms before departure and 2.5 ms
   after return. Only a cluster of at least three retry-limit failures on
   frames submitted within one departure band can add 1–3 ms of early drain.
   It expires after two seconds without further evidence. Do not infer the
-  submission phase from when the card reports a failure.
+  submission phase from when the card reports a failure. With bulk data
+  waiting, yield instead of taking a 1 ms sleep just before an expected
+  opening. No change to the peer's calendar or transmit guards.
+- **Interior loss bursts.** Four or eight consecutive retry-limit reports
+  from a 3 ms submission band use the shared depth budget at half or
+  quarter depth, for at most 9 ms. Sixteen clean interior reports on new
+  submissions can end it earlier. A different schedule invalidates the cap.
+  The negotiated BA window, station traffic, rate limits, data order and
+  healthy-window depth do not change.
 - **Peer → Windows.** Start in VHT. After the station and gateway are ready,
   select **HE80 reception (RTL8922AE)** in the native hardware settings and
   save between transfers. This uses the existing raw RX BA/A-MSDU path and
@@ -125,7 +143,10 @@ Only on the experimental fixed 80 MHz station, on 44 or 149:
   radio's readiness and awdld support first. A failed HE start or attachment
   falls back to VHT; the usual one-shot repair/handback policy still applies.
   Turn the same option off if a transfer stalls. A new radio session,
-  including a wake/resume, starts with this option off.
+  including a wake/resume, starts with this option off. Save after at least
+  five seconds without data. The service logs he-request or vht-request
+  separately from phy-not-ready, phy-unchanged, phy-busy, he-start,
+  phy-attached or he-fallback. A request is not an activation.
 
 The separate numeric rtw8922-tune sample preserves the original flow/perf
 schemas. rx_mcs_peak is the highest advertised two-stream RX ceiling seen
@@ -137,6 +158,13 @@ middle_fail and unknown_fail are retry-limit reports by submission phase;
 fail_run and depth are peaks. drains counts extra holds, lead_us the
 current additional margin. he80_rx counts actual HE80 RX BA descriptors,
 including he80_retry; enabling the option alone is not proof of HE80 RX.
+
+The separate rtw8922-queue record counts early bulk transitions (early_ba),
+polls deferring a first request (defer_polls) and short pre-wake yields
+(return_polls). The latter are poll counts, not distinct slots. recoveries
+and recovered count depth reductions and early exits; holds and recovery_us
+count the corresponding waits separately from peer_us and full_us.
+
 These policies have offline tests. Measure both directions and Wi-Fi on
 hardware before attributing any change in application throughput to them.
 

@@ -58,6 +58,11 @@ public:
     uint16_t start_sequence() const { return start_seq_; }
     uint8_t token() const { return token_; }
     unsigned ask_count() const { return asks_; }
+    // Never start the ADDBA timeout on a known-away peer. A permanently
+    // contradictory calendar must still allow the original first attempt.
+    bool defer_first_ask(uint64_t now, uint64_t limit_us) const {
+        return asking() && !asked_once_ && now >= ask_started_us_ && now - ask_started_us_ < limit_us;
+    }
     uint64_t cooldown_until() const { return cooldown_until_us_; }
     const Address& own() const { return own_; }
     const Address& peer() const { return peer_; }

@@ -485,6 +485,7 @@ int main(int argc, char** argv) {
     uint64_t tx_busy = 0, tx_overflow = 0, tx_peak = 0;
     uint64_t preflight = 0, tx_ba_bytes = 0, rx_ba_bytes = 0, rx_ba_retries = 0;
     uint64_t rx_he80 = 0, rx_he80_retry = 0;
+    uint64_t early_ba = 0, deferred_ba = 0, return_polls = 0, recovery_holds = 0;
 #endif
     std::array<RxBaSession, 8> rx_ba_sessions{};
     std::deque<PendingRxBaAction> rx_ba_actions;
@@ -674,6 +675,10 @@ int main(int argc, char** argv) {
             const bool peer_away = ba_schedule_peer == ba->peer() && ba_schedule.shouldPause(now);
             if (ba->delba_pending()) {
                 if (!peer_away) len = ba->build_delba(action.data(), action.size());
+#ifdef RTW89_EXPERIMENTAL_STA
+            } else if (sta && peer_away && ba->defer_first_ask(now, awdl_sched::kPeerPauseCeilingUS)) {
+                ++deferred_ba;
+#endif
             } else if (ba->ask_count() == 0 || !peer_away) {
                 len = ba->build_addba_request(action, now);
             }
@@ -719,8 +724,22 @@ int main(int argc, char** argv) {
                         ba_payload_frames = 0;
                     }
                 }
+#ifdef RTW89_EXPERIMENTAL_STA
+                // Seed at zero *before* the first payload gets through. If
+                // the first sample is taken after a whole SHM batch, the
+                // shared bulk detector ignores that entire first batch.
+                if (sta && ba_candidate && !ba->bulk_detector().last_us)
+                    ba->note_frame_count(now, ba_payload_frames);
+#endif
                 const bool ba_peer = ba_candidate &&
                     std::memcmp(frame.data() + 4, ba->peer().data(), ba->peer().size()) == 0;
+#ifdef RTW89_EXPERIMENTAL_STA
+                if (sta && ba_peer && ba->defer_first_ask(now, awdl_sched::kPeerPauseCeilingUS) &&
+                    ba_schedule_peer == ba->peer() && ba_schedule.shouldPause(now)) {
+                    wait.block(rtw89::AwdlWait::Reason::PeerAway, now_us());
+                    break; // Keep both the unsent payload and the first request.
+                }
+#endif
                 if (ba_peer && ba->active()) {
                     const auto* schedule = ba_schedule_peer == ba->peer() ? &ba_schedule : nullptr;
                     const auto at = now_us();
@@ -741,6 +760,11 @@ int main(int argc, char** argv) {
                         ++tx_busy;
                         ++preflight;
                         wait.block(rtw89::AwdlWait::Reason::Full, now_us());
+                        break;
+                    }
+                    if (sta && device.awdl_recovering(schedule)) {
+                        ++recovery_holds;
+                        wait.block(rtw89::AwdlWait::Reason::Recovery, now_us());
                         break;
                     }
 #endif
@@ -789,6 +813,13 @@ int main(int argc, char** argv) {
                     if (ba_peer) ba_payload_frames += amsdu ? 2u : 1u;
 #ifdef RTW89_EXPERIMENTAL_STA
                     if (sta && qos) tx_ba_bytes += qos_frame.size();
+                    if (sta && !qos && ba_peer && !ba->bulk() && ba->note_frame_count(now, ba_payload_frames)) {
+                        // At the shared 6-frame threshold, publish the batch,
+                        // poll RX, then run the existing negotiation path.
+                        ++early_ba;
+                        tx_q.pop_front(); // One successfully submitted plain frame.
+                        break;
+                    }
 #endif
                     if (amsdu) tx_q.pop_front(); // One extra dequeue for the paired MSDU.
                 }
@@ -1287,6 +1318,10 @@ int main(int argc, char** argv) {
                             r.probes, r.promoted, r.backed_off, r.slower, d.leaving, d.returning, d.interior,
                             d.unknown, d.max_run, d.peak, d.drains, device.awdl_drain().extra_us(now_us()),
                             rx_he80, rx_he80_retry);
+                std::printf("rtw8922-queue: early_ba=%llu defer_polls=%llu return_polls=%llu "
+                            "recoveries=%llu recovered=%llu holds=%llu recovery_us=%llu\n",
+                            early_ba, deferred_ba, return_polls, d.recoveries, d.recovered,
+                            recovery_holds, wait.recovery_us);
             }
 #endif
             std::fflush(stdout);
@@ -1294,9 +1329,19 @@ int main(int argc, char** argv) {
         }
 
 #ifdef RTW89_EXPERIMENTAL_STA
-        if (sta && burst.active(now_us(), rx_awdl_to_us, tx_data_sent)) {
-            if (!got) SwitchToThread();
-            continue;
+        if (sta) {
+            const auto at = now_us();
+            const bool active = burst.active(at, rx_awdl_to_us, tx_data_sent);
+            if (!got && !active && wait.reason == rtw89::AwdlWait::Reason::PeerAway &&
+                ba && ba_schedule_peer == ba->peer() && rtw89::AwdlDrain::opening_soon(&ba_schedule, at)) {
+                ++return_polls;
+                SwitchToThread();
+                continue;
+            }
+            if (active) {
+                if (!got) SwitchToThread();
+                continue;
+            }
         }
 #endif
         if (got == 0) {

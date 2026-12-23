@@ -442,6 +442,33 @@ void receive_burst() {
     CHECK(delivered == std::vector<unsigned>({5,5}) && reorder.resyncs() == 2);
     reorder.on_delba(phone.data(),0,emit);
 
+    // The shared 75% pressure timeout must reach the bounded per-slot
+    // scan. A younger frame past another hole keeps its own deadline.
+    delivered.clear();
+    reorder.set_deliver_late(true);
+    reorder.on_addba(phone.data(),0,0,64,5300000,emit);
+    for (unsigned i=1; i<=47; ++i) CHECK(feed(i,5300000));
+    reorder.flush_expired(5320000,emit);
+    CHECK(delivered.empty()); // 47/64 still needs 40 ms
+    CHECK(feed(49,5320100));
+    reorder.flush_expired(5320100,emit);
+    CHECK(delivered.size() == 47 && delivered.front() == 1 && delivered.back() == 47);
+    reorder.flush_expired(5360099,emit);
+    CHECK(delivered.size() == 47);
+    reorder.flush_expired(5360100,emit);
+    CHECK(delivered.size() == 48 && delivered.back() == 49);
+    CHECK(feed(48,5360101) && feed(48,5360102));
+    CHECK(delivered.size() == 49 && delivered.back() == 48);
+    reorder.on_delba(phone.data(),0,emit);
+    delivered.clear();
+    reorder.on_addba(phone.data(),0,4095,64,5400000,emit);
+    for (unsigned i=0; i<48; ++i) CHECK(feed(i,5400001));
+    reorder.flush_expired(5420000,emit);
+    CHECK(delivered.empty());
+    reorder.flush_expired(5420001,emit);
+    CHECK(delivered.size() == 48 && delivered.front() == 0 && delivered.back() == 47);
+    reorder.on_delba(phone.data(),0,emit);
+
     // Replay the same 16 synthetic 64-MPDU windows with and without the
     // concurrent late-delivery policy. One retransmission per window arrives
     // after the reorder deadline, then arrives again as a duplicate.
@@ -491,7 +518,9 @@ void aggregate_pressure() {
     wait.polled(290);
     wait.block(AwdlWait::Reason::Full,500);
     wait.polled(490);
-    CHECK(wait.peer_us == 80 && wait.full_us == 40);
+    wait.block(AwdlWait::Reason::Recovery,600);
+    wait.polled(620);
+    CHECK(wait.peer_us == 80 && wait.full_us == 40 && wait.recovery_us == 20);
 }
 
 void station_window() {
@@ -630,6 +659,7 @@ int main() {
         std::cout << "PASS synthetic RX, 16 delayed frames: 1008 vs 1024 unique of 1024\n";
         aggregate_pressure(); std::cout << "PASS aggregate preflight, both release orders and poll wait accounting\n";
         test_awdl_tuning();
+        std::cout << "PASS 4/16 and 8/16 calendars, first ADDBA, depth recovery and RX 20/40 ms (44/149)\n";
         std::cout << "PASS AWDL VHT maps, bounded MCS8 probes, adaptive exit drain and HE80 RX\n";
         station_window(); std::cout << "PASS shared ring pressure, rate feedback isolation and failed kick\n";
         common_station(44,42);

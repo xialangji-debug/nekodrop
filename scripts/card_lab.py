@@ -179,7 +179,7 @@ FIXED_MARKERS = {
     "association-timeout", "unsupported", "other-fault", "resume", "handback",
     "native-ready", "resume-confirmed", "resume-timeout", "resume-cancelled",
     "he-start", "vht-start", "phy-attached", "he-unavailable", "he-fallback",
-    "phy-busy", "phy-stop-failed",
+    "phy-busy", "phy-stop-failed", "he-request", "vht-request", "phy-not-ready", "phy-unchanged",
 }
 FIXED_LINE = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?rtw8922-sta: ([a-z-]+)")
 FLOW_KEYS = (
@@ -197,6 +197,9 @@ TUNE_KEYS = (
 ).split()
 
 
+QUEUE_KEYS = "early_ba defer_polls return_polls recoveries recovered holds recovery_us".split()
+
+
 def counter_line(kind, keys):
     return re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?(?:radio: )?rtw8922-" +
                       kind + ": " + " ".join(key + r"=([0-9]{1,20})" for key in keys))
@@ -205,6 +208,7 @@ def counter_line(kind, keys):
 FLOW_LINE = counter_line("flow", FLOW_KEYS)
 PERF_LINE = counter_line("perf", PERF_KEYS)
 TUNE_LINE = counter_line("tune", TUNE_KEYS)
+QUEUE_LINE = counter_line("queue", QUEUE_KEYS)
 
 
 def progress(path):
@@ -220,6 +224,7 @@ def progress(path):
                     state.pop("rtw8922_flow", None)
                     state.pop("rtw8922_perf", None)
                     state.pop("rtw8922_tune", None)
+                    state.pop("rtw8922_queue", None)
                     station_active = True
                     handback = False
                     state.update(firmware_alive=False, channel=None, awdl_rx=False, rtw8922_sta=[])
@@ -230,9 +235,12 @@ def progress(path):
                 events.append(marker[1])
                 del events[:-16]
                 continue
-            if "rtw8922-flow:" in line or "rtw8922-perf:" in line or "rtw8922-tune:" in line:
+            if ("rtw8922-flow:" in line or "rtw8922-perf:" in line or
+                    "rtw8922-tune:" in line or "rtw8922-queue:" in line):
                 if "rtw8922-flow:" in line:
                     key, pattern, fields = "rtw8922_flow", FLOW_LINE, FLOW_KEYS
+                elif "rtw8922-queue:" in line:
+                    key, pattern, fields = "rtw8922_queue", QUEUE_LINE, QUEUE_KEYS
                 elif "rtw8922-tune:" in line:
                     key, pattern, fields = "rtw8922_tune", TUNE_LINE, TUNE_KEYS
                 else:

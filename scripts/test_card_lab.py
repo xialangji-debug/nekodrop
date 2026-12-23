@@ -42,6 +42,25 @@ class Lab(unittest.TestCase):
             log.write_text(text + "rtw8922-sta: start\n")
             self.assertNotIn("rtw8922_tune", lab.progress(log))
 
+    def test_queue_sample_requires_full_numeric_schema_and_station_scope(self):
+        sample = ("radio: rtw8922-queue: early_ba=1 defer_polls=20 return_polls=121 "
+                  "recoveries=3 recovered=2 holds=10 recovery_us=2501\n")
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory)/"run.log"
+            log.write_text(sample)
+            self.assertNotIn("rtw8922_queue", lab.progress(log))
+            text = ("rtw8922-sta: start\nrtw8922-sta: he-request\nrtw8922-sta: phy-not-ready\n"
+                    "rtw8922-sta: vht-request\nrtw8922-sta: phy-unchanged\n" + sample)
+            log.write_text(text + sample.replace("2501", str(1 << 64)) +
+                           sample.replace("2501", "private") + "rtw8922-sta: he-request private\n")
+            state = lab.progress(log)
+            self.assertEqual(state["rtw8922_sta"], ["start", "he-request", "phy-not-ready",
+                                                    "vht-request", "phy-unchanged"])
+            self.assertEqual(state["rtw8922_queue"]["recovery_us"], 2501)
+            self.assertNotIn("private", json.dumps(state))
+            log.write_text(text + "rtw8922-sta: start\n")
+            self.assertNotIn("rtw8922_queue", lab.progress(log))
+
     def test_fixed_station_flow_is_numeric_bounded_and_scoped_to_a_launch(self):
         # Keep a literal sample so a producer/parser schema mismatch is visible.
         sample = ("2026-01-01 11:22:33 radio: rtw8922-flow: rx_data=120 rx_ba=110 reordered=3 "

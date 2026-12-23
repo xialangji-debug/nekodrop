@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rtw_station_awdl.h"
 #include "rtw89_rx.h"
+#include "rtw89_awdl_ba.h"
 #include <array>
 #include <cstring>
 #include <stdexcept>
@@ -176,6 +177,101 @@ void rate_loss_patterns() {
     CHECK(!l.probe.fast()); // Four nonconsecutive failures in a window.
 }
 
+void first_burst(uint8_t ch, unsigned stride) {
+    using namespace awdl_sched;
+    constexpr uint64_t t = 1000000, e = 65536;
+    PeerSyncInfo sync{};
+    sync.awPeriodTU = 16;
+    sync.downCounterTU = 64;
+    for (unsigned k = 0; k < 16; ++k) sync.channels[k] = k % stride ? 6 : ch;
+    PeerSchedule s{};
+    s.assumeZero = true;
+    s.note(sync, t, ch);
+
+    const auto queued = t + e + 100;
+    const auto opens = t + stride * e + kPeerResumeLateUS;
+    AwdlBaTx ba({2, 1, 1, 1, 1, 1}, {2, 2, 2, 2, 2, 2});
+    std::array<uint8_t, AwdlBaTx::kManagementFrameLength> action{};
+    // Queued in a single SHM batch; no negotiation for a short exchange.
+    for (unsigned sent = 0; sent < awdl::kBaTxBulkFrames; ++sent)
+        CHECK(!ba.note_frame_count(queued, sent));
+    CHECK(ba.note_frame_count(queued, awdl::kBaTxBulkFrames));
+    CHECK(ba.asking() && ba.ask_count() == 0 && ba.next_sequence() == 0);
+    CHECK(!ba.defer_first_ask(queued - 1, kPeerPauseCeilingUS));
+    CHECK(!ba.defer_first_ask(queued + kPeerPauseCeilingUS, kPeerPauseCeilingUS));
+    for (auto now = queued; now < opens; now += 100) {
+        CHECK(s.shouldPause(now) && ba.defer_first_ask(now, kPeerPauseCeilingUS));
+        CHECK(AwdlDrain::opening_soon(&s, now) == (opens - now <= 1000));
+        CHECK(!ba.tick(now, 100, 0));
+    }
+    CHECK(AwdlDrain::opening_soon(&s, opens - 1000));
+    CHECK(!AwdlDrain::opening_soon(&s, opens - 1001));
+    CHECK(!AwdlDrain::opening_soon(&s, opens) && !s.shouldPause(opens));
+    CHECK(ba.build_addba_request(action, opens) == action.size());
+    CHECK(ba.ask_count() == 1 && ba.next_sequence() == 0);
+    CHECK(!ba.defer_first_ask(opens + 1, kPeerPauseCeilingUS));
+    CHECK(!ba.addba_due(opens + awdl::kBaTxAskIntervalUS - 1));
+    CHECK(ba.addba_due(opens + awdl::kBaTxAskIntervalUS));
+    CHECK(!AwdlDrain::opening_soon(nullptr, opens - 1));
+    CHECK(!AwdlDrain::opening_soon(&s, UINT64_MAX));
+    s.refuted = true;
+    CHECK(!AwdlDrain::opening_soon(&s, opens - 1));
+    s.refuted = false;
+    s.heardUS = opens - 1000;
+    CHECK(!AwdlDrain::opening_soon(&s, s.heardUS + kPeerScheduleStaleUS - 10));
+}
+
+void recovery(uint8_t ch) {
+    using namespace awdl_sched;
+    constexpr uint64_t t = 1000000, start = t + 20000;
+    PeerSyncInfo sync{};
+    sync.awPeriodTU = 16;
+    sync.downCounterTU = 64;
+    for (unsigned k = 0; k < 16; ++k) sync.channels[k] = k % 2 ? 6 : ch;
+    PeerSchedule s{};
+    s.assumeZero = true;
+    s.note(sync, t, ch);
+    AwdlDrain d;
+    const auto a = d.admit(&s, start);
+    CHECK(a.phase == Phase::Interior);
+    for (int i = 0; i < 3; ++i) d.released(a, false, true, start + 2000);
+    auto capped = d.admit(&s, start + 2001);
+    CHECK(!d.pressure_hold(&s, capped, 59, 60));
+    d.released(a, false, true, start + 2001);
+    CHECK(d.pressure_hold(&s, capped, 30, 60) && !d.pressure_hold(&s, capped, 29, 60));
+    CHECK(!d.pressure_hold(nullptr, capped, 59, 60) && !d.pressure_hold(&s, capped, 59, 0));
+    CHECK(!d.pressure_hold(&s, capped, 0, 1) && !d.pressure_hold(&s, a, 59, 60));
+    for (int i = 0; i < 4; ++i) d.released(a, false, true, start + 2001);
+    CHECK(d.pressure_hold(&s, capped, 15, 60) && !d.pressure_hold(&s, capped, 14, 60));
+    CHECK(d.stats.recoveries == 1 && d.extra_us(start + 2001) == 0);
+    for (int i = 0; i < 16; ++i) d.released(a, true, false, start + 2002);
+    for (int i = 0; i < 15; ++i) d.released(capped, true, false, start + 3000);
+    CHECK(d.pressure_hold(&s, capped, 15, 60) && !d.stats.recovered);
+    d.released(capped, true, false, start + 3000);
+    CHECK(!d.pressure_hold(&s, capped, 59, 60) && d.stats.recovered == 1);
+
+    // Late, isolated or non-retry failures cannot start a new penalty.
+    for (int i = 0; i < 8; ++i) d.released(a, false, true, start + kPeerDrainEarlyUS);
+    for (int i = 0; i < 8; ++i) d.released(capped, false, false, start + 9500);
+    for (int i = 0; i < 3; ++i) d.released(capped, false, true, start + 9500);
+    auto next = d.admit(&s, start + 9600);
+    d.released(next, false, true, next.sent + 20);
+    CHECK(d.stats.recoveries == 1);
+    for (int i = 0; i < 3; ++i) d.released(next, false, true, next.sent + 20);
+    CHECK(d.stats.recoveries == 2);
+    const auto end = next.sent + 20 + kPeerDrainEarlyUS;
+    CHECK(d.pressure_hold(&s, d.admit(&s, end - 1), 31, 60));
+    CHECK(!d.pressure_hold(&s, d.admit(&s, end), 31, 60));
+    auto tail = d.admit(&s, t + 65536 - 11000);
+    for (int i = 0; i < 4; ++i) d.released(tail, false, true, tail.sent + 100);
+    auto close = d.admit(&s, tail.sent + 200);
+    CHECK(d.pressure_hold(&s, close, 2, 60) && !d.pressure_hold(&s, close, 1, 60));
+    ++s.sequenceChanges;
+    auto fresh = d.admit(&s, close.sent + 100);
+    for (int i = 0; i < 30; ++i) d.released(tail, false, true, fresh.sent);
+    CHECK(!d.pressure_hold(&s, fresh, 59, 60) && d.stats.recoveries == 3);
+}
+
 void schedule(uint8_t ch) {
     using namespace awdl_sched;
     PeerSyncInfo sync{};
@@ -283,7 +379,11 @@ void test_awdl_tuning() {
     capability_maps();
     rate_probe();
     rate_loss_patterns();
-    schedule(44);
-    schedule(149);
+    for (uint8_t ch : std::array<uint8_t, 2>{44, 149}) {
+        schedule(ch);
+        first_burst(ch, 4);
+        first_burst(ch, 2);
+        recovery(ch);
+    }
     he80();
 }

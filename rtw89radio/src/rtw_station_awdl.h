@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 
+#include "airtime.h"
 #include "awdl_schedule.h"
 #include "rtw89_txrx.h"
 #include <algorithm>
@@ -39,14 +40,16 @@ public:
     };
     struct Counters {
         uint64_t leaving = 0, returning = 0, interior = 0, unknown = 0;
-        uint64_t drains = 0;
+        uint64_t drains = 0, recoveries = 0, recovered = 0;
         unsigned max_run = 0, peak = 0;
     } stats;
 
     void reset() {
         ++epoch_;
         valid_ = false;
-        run_ = edge_run_ = 0;
+        run_ = edge_run_ = middle_run_ = 0;
+        recovery_ = middle_at_ = 0;
+        clean_ = penalty_ = 0;
         extra_ = until_ = edge_at_ = held_to_ = 0;
     }
 
@@ -87,8 +90,29 @@ public:
         return {now, epoch_, Phase::Interior};
     }
 
+    // Only a queued bulk frame blocked by this peer may avoid the 1 ms
+    // sleep before a predicted opening. Do not treat expiry as a return.
+    static bool opening_soon(const awdl_sched::PeerSchedule* s, uint64_t now) {
+        constexpr uint64_t wake_us = 1000;
+        return s && now <= UINT64_MAX - wake_us && s->fresh(now + wake_us) &&
+               s->shouldPause(now) && !s->shouldPause(now + wake_us);
+    }
+
+    // Borrow the shared Intel depth budget *only* during a local loss
+    // burst. This is an admission cap, not a change to the peer's BA
+    // agreement. An expired or refuted schedule never throttles the ring.
+    bool pressure_hold(const awdl_sched::PeerSchedule* s, Slot slot,
+                       unsigned pending, unsigned cap) const {
+        if (!penalty_ || !cap || !pending || slot.epoch != epoch_ ||
+            slot.phase == Phase::Unknown || slot.phase == Phase::Hold ||
+            slot.sent < recovery_ || slot.sent - recovery_ >= kRecoveryUS ||
+            !s || !s->known() || !s->fresh(slot.sent)) return false;
+        return pending >= nd_agg_depth(cap, s->remainingHereUS(slot.sent), penalty_, 0);
+    }
+
     void released(Slot slot, bool ok, bool retry_limit, uint64_t now) {
         if (slot.epoch != epoch_) return;
+        note_pressure(slot, ok, retry_limit, now);
         if (ok || !retry_limit) {
             run_ = 0;
             return;
@@ -118,6 +142,45 @@ public:
     uint64_t extra_us(uint64_t now) const { return now < until_ ? extra_ : 0; }
 
 private:
+    void note_pressure(Slot slot, bool ok, bool retry_limit, uint64_t now) {
+        if (penalty_ && (now < recovery_ || now - recovery_ >= kRecoveryUS))
+            penalty_ = clean_ = 0;
+        if (slot.phase != Phase::Interior || now < slot.sent || now - slot.sent >= kRecoveryUS) {
+            middle_run_ = 0;
+            return;
+        }
+        // Reports still draining from before the cap cannot prove recovery.
+        if (penalty_ && slot.sent >= recovery_) {
+            if (!ok) clean_ = 0;
+            else if (++clean_ == 16) {
+                penalty_ = 0;
+                ++stats.recovered;
+            }
+        }
+        if (ok || !retry_limit) {
+            middle_run_ = 0;
+            return;
+        }
+        // Anchor a burst to submission times, not to a batch of RPQ reports.
+        const auto delta = middle_at_ > slot.sent ? middle_at_ - slot.sent : slot.sent - middle_at_;
+        if (!middle_run_ || delta > kBurstUS) {
+            middle_at_ = slot.sent;
+            middle_run_ = 0;
+        }
+        ++middle_run_;
+        if (middle_run_ != 4 && middle_run_ != 8) return;
+        if (!penalty_) {
+            recovery_ = now;
+            ++stats.recoveries;
+        }
+        penalty_ = (std::max)(penalty_, middle_run_ / 4);
+        clean_ = 0;
+    }
+
+    static constexpr uint64_t kRecoveryUS = awdl_sched::kPeerDrainEarlyUS;
+    static constexpr uint64_t kBurstUS = kRecoveryUS - awdl_sched::kPeerPauseEarlyUS;
+    uint64_t recovery_ = 0, middle_at_ = 0;
+    unsigned middle_run_ = 0, penalty_ = 0, clean_ = 0;
     uint64_t epoch_ = 1, last_ = 0, period_ = 0;
     uint64_t edge_at_ = 0, extra_ = 0, until_ = 0, held_to_ = 0;
     unsigned run_ = 0, edge_run_ = 0, sequence_ = 0, offset_ = 0, channel_ = 0;

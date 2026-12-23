@@ -12,11 +12,13 @@
 - RTL8922AE（`10EC:8922`）新增同信道 Wi-Fi 与 AirDrop 并发实验构建。常规构建及 RTL8922AE-VS 保持按需接管。
 - 实验版可直接从托盘或网络设置选择并发。优先处理 AirDrop 收包，批量提交上网数据；已确认连通的信道 44 会话在唤醒后先交还 Windows，仅在原接入点尝试恢复一次。未重新测定真机速度。
 - 仅并发模式：修正接收滑窗后已到帧滞留和多个缺口重复等待的问题；发送窗口满时先处理完成通知，不反复组包。补充独立的数字诊断，不改变原有计数格式。
+- RTL8922AE 并发实验：首批数据达到门槛即协商 Block Ack，避开对端离开信道的时段；重试集中失败时短暂缩小提交深度。接收沿用共享的 20/40 ms 重排策略，区分 HE80 请求、启动和实际收帧。
 
 ### English
 - Optional experimental RTL8922AE (`10EC:8922`) same-channel Wi-Fi and AirDrop build. Standard builds and RTL8922AE-VS remain On-Demand.
 - Select the experiment in the tray or network settings. Prioritize AirDrop RX, batch station TX and try once to resume a confirmed channel 44 session on the same AP after returning Wi-Fi to Windows. No new hardware throughput claims.
 - Concurrent only: release ready frames on RX window slides, preserve individual reorder deadlines and skip rebuilding aggregates until a full TX window advances. Add separate numeric diagnostics without changing the original counters.
+- Experimental RTL8922AE concurrent mode: count the first batch toward Block Ack, defer the first request while the peer is away, temporarily limit depth after clustered retry failures and apply shared 20/40 ms RX deadlines. Report HE80 requests separately from startup and actual reception.
 
 ---
 

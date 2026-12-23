@@ -1216,6 +1216,9 @@ mod rtw8922_tests {
             h.line("other: radio: rtw8922-he80: rx-ready");
             s.tick(t + sec(21));
             s.dispatch(1, &toggle, t + sec(22));
+            assert!(s.lock().rt.notes.iter().any(|n| n == "rtw8922-sta: he-request"));
+            assert!(s.lock().rt.notes.iter().any(|n| n == "rtw8922-sta: phy-not-ready"));
+            assert!(s.lock().rt.fixed.he80_request.is_none());
             s.tick(t + sec(22));
             assert_eq!(s.snapshot()["highThroughput"], false);
             h.line("radio: rtw8922-he80: rx-ready");
@@ -1243,6 +1246,9 @@ mod rtw8922_tests {
                 let now = t + sec(dt);
                 assert!(s.lock().fixed_he80_ready());
                 s.dispatch(1, &json!({"do":"high-throughput","on":on}), now);
+                let marker = if on { "rtw8922-sta: he-request" } else { "rtw8922-sta: vht-request" };
+                assert!(s.lock().rt.notes.iter().any(|n| n == marker));
+                assert_eq!(s.lock().rt.fixed.he80_request, Some(on));
                 s.tick(now);
                 assert!(!s.lock().awdl_attached);
                 assert_eq!(s.snapshot()["highThroughput"], on);
@@ -1262,6 +1268,23 @@ mod rtw8922_tests {
             assert_eq!(m.ops.iter().filter(|v| *v == "awdld -H").count(), 1);
             assert!(!m.ops.iter().any(|v| matches!(v.as_str(), "kill" | "release" | "vendor")));
         }
+    }
+
+    #[test]
+    fn fixed_he80_reverting_a_pending_request_does_not_restart_awdld() {
+        let (s, h, t) = menu(44);
+        select(&s, &h, t, 44);
+        h.line("radio: rtw8922-he80: rx-ready");
+        s.tick(t + sec(21));
+        for value in [true, false] {
+            s.dispatch(1, &json!({"do":"high-throughput","on":value}), t + sec(22));
+        }
+        assert!(s.lock().rt.fixed.he80_request.is_none());
+        assert!(s.lock().rt.notes.iter().any(|n| n == "rtw8922-sta: phy-unchanged"));
+        s.tick(t + sec(22));
+        assert!(!s.lock().rt.he);
+        assert_eq!(s.snapshot()["wifi"], "connected");
+        assert!(!h.state().ops.iter().any(|v| v == "stop-awdl" || v == "awdld -H"));
     }
 
     #[test]

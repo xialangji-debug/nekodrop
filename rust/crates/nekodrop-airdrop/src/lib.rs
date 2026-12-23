@@ -4,6 +4,7 @@
 pub mod beacon;
 pub mod cli;
 pub mod common;
+mod control;
 pub mod cpio;
 pub mod dvzip;
 pub mod engine;

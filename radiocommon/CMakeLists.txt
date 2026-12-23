@@ -21,7 +21,19 @@ else()
   set(RADIOCOMMON_OPTS /W3 /EHsc /wd4005 /utf-8)
 endif()
 
+# One allocation-free Rust object shared by all of the Windows backends.
+# No Rust runtime, driver or generated source is shipped separately.
+find_program(RADIO_RUSTC rustc REQUIRED)
+set(AIRTIME_RS "${CMAKE_CURRENT_SOURCE_DIR}/src/airtime.rs")
+set(AIRTIME_OBJ "${CMAKE_CURRENT_BINARY_DIR}/airtime.obj")
+add_custom_command(OUTPUT "${AIRTIME_OBJ}"
+  COMMAND "${RADIO_RUSTC}" --edition=2021 --crate-type=lib --emit=obj
+    -C panic=abort -C opt-level=3 -C target-feature=+crt-static
+    "${AIRTIME_RS}" -o "${AIRTIME_OBJ}"
+  DEPENDS "${AIRTIME_RS}" VERBATIM)
+set_source_files_properties("${AIRTIME_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 add_library(radiocommon STATIC
+  "${AIRTIME_OBJ}"
   src/proxy.cpp
   src/dma.cpp
   src/plat_win.cpp

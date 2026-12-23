@@ -150,6 +150,14 @@ pub(super) fn model_id(id: &str) -> Option<String> {
     (out.len() >= 2).then(|| format!("{}\\{}", bus, out.join("&")))
 }
 
+// Physical USB radios only. Never include Bluetooth peers, instance IDs,
+// friendly names, pairings or network interfaces in this list (#662).
+fn bluetooth_model(id: &str) -> Option<String> {
+    let model = model_id(id)?;
+    (model.starts_with(r"USB\VID_") && model.split('&').nth(1)?.starts_with("PID_"))
+        .then_some(model)
+}
+
 fn adapters(map: &HashMap<String, u32>) -> Value {
     let set = unsafe {
         SetupDiGetClassDevsW(null(), null(), null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES)
@@ -158,6 +166,7 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
         return json!({"SetupDiGetClassDevsW_error":unsafe{GetLastError()}});
     }
     let mut rows = Vec::new();
+    let mut bluetooth = Vec::new();
     let mut result = json!({});
     let mut dev: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
     dev.cbSize = size_of_val(&dev) as u32;
@@ -173,6 +182,7 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
             "{4D36E972-E325-11CE-BFC1-08002BE10318}" => "Net",
             "{42C93386-3172-4834-9A73-D5DBE38443F8}" => "WinAwdlRadio",
             "{88BAE032-5A81-49F0-BC3D-A4FF138216D6}" => "USBDevice",
+            "{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}" => "Bluetooth",
             _ => continue,
         };
         let Some(id) = property(set, &mut dev, SPDRP_HARDWAREID)
@@ -193,6 +203,17 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
         let mut status = 0;
         let mut problem = 0;
         let cr = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev.DevInst, 0) };
+        if class == "Bluetooth" {
+            if let Some(model) = bluetooth_model(&id) {
+                let mut bt = json!({"hardwareId":model, "CONFIGRET":cr});
+                if cr == 0 {
+                    bt["problem"] = json!(problem);
+                    bt["DN_STARTED"] = json!(status & DN_STARTED != 0);
+                }
+                bluetooth.push(bt);
+            }
+            continue;
+        }
         let mut row = json!({"class":class,"hardwareId":id,"DeviceDesc":property(set,&mut dev,SPDRP_DEVICEDESC),
             "Service":property(set,&mut dev,SPDRP_SERVICE),"CONFIGRET":cr});
         if cr == 0 {
@@ -232,6 +253,9 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
         result["omitted"] = json!(rows.len() - 16);
         rows.truncate(16);
     }
+    bluetooth.sort_by_key(|d| d["problem"] == 0);
+    bluetooth.truncate(8);
+    result["bluetooth_usb"] = json!(bluetooth);
     result["rows"] = json!(rows);
     result
 }
@@ -283,6 +307,15 @@ fn prioritize(rows: &mut Vec<Value>, devices: &Value) {
         r["ifIndex"] = index;
         keep || !filter || unique
     });
+}
+
+#[test]
+fn bluetooth_diagnostics_exclude_peers_and_instance_paths() {
+    assert_eq!(bluetooth_model(r"USB\VID_8087&PID_0029&REV_0001").as_deref(),
+               Some(r"USB\VID_8087&PID_0029&REV_0001"));
+    assert!(bluetooth_model(r"BTHENUM\DEV_001122334455").is_none());
+    assert!(bluetooth_model(r"USB\VID_8087&PID_0029\SERIAL").is_none());
+    assert!(bluetooth_model(r"PCI\VEN_8086&DEV_2723").is_none());
 }
 
 #[test]

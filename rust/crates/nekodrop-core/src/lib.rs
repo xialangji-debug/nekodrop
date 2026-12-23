@@ -6,6 +6,7 @@ pub mod appleid;
 pub mod daemon;
 pub mod default_target;
 pub mod device_roster;
+pub mod linked_devices;
 pub mod firmware;
 pub mod history;
 pub mod identity;

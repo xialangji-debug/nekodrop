@@ -95,6 +95,14 @@ fn legacy_discovery_and_downgrade() {
     );
 }
 #[tokio::test]
+async fn linked_pinned_selector_rejects_plain_http_before_connecting() {
+    let (sender,mut events)=fixture();
+    let fp="a".repeat(64);
+    sender.remember(&json!({"fingerprint":fp,"protocol":"http"}),LOCAL).unwrap();
+    sender.send_urls("test",&format!("pinned:ls:{fp}"),&[URL.into()]).await.unwrap();
+    assert_eq!(terminal(&mut events).await["reason"],"peer_gone");
+}
+#[tokio::test]
 async fn wrong_pin_never_falls_back() {
     timeout(Duration::from_secs(6),async{
  for fallback in [false,true]{

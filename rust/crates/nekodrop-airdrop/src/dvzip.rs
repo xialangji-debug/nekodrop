@@ -6,7 +6,8 @@
 //! The decoder is push-based and hands decoded bytes straight to a consumer.
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 
-pub const BLOCK_BYTES: usize = 64 * 1024;
+pub const BLOCK_BYTES: usize = 128 * 1024;
+pub(crate) const SMALL_BLOCK_BYTES: usize = 64 * 1024;
 pub const STORED: u32 = 0x8000_0000;
 
 #[derive(Debug)]
@@ -66,19 +67,21 @@ impl Decoder {
         }
     }
 
-    pub fn feed<E: From<DvzipError>>(&mut self, data: &[u8], emit: &mut impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+    pub fn feed<E: From<DvzipError>>(&mut self, mut data: &[u8], emit: &mut impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
         if let Mode::Sniff = self.mode {
-            self.held.extend_from_slice(data);
-            if self.held.len() < 2 {
-                return Ok(());
-            }
-            let held = std::mem::take(&mut self.held);
-            self.mode = if held[..2] == [0x1f, 0x8b] {
-                Mode::Gzip(Box::new(Decompress::new_gzip(15)))
+            let take = (2 - self.held.len()).min(data.len());
+            self.held.extend_from_slice(&data[..take]);
+            if self.held.len() < 2 { return Ok(()); }
+            data = &data[take..];
+            if self.held[..] == [0x1f, 0x8b] {
+                self.mode = Mode::Gzip(Box::new(Decompress::new_gzip(15)));
+                self.held.clear();
+                self.feed(&[0x1f, 0x8b], emit)?;
             } else {
-                Mode::Blocks
-            };
-            return self.feed(&held, emit);
+                // These two bytes are already the first half of the length.
+                self.mode = Mode::Blocks;
+            }
+            if data.is_empty() { return Ok(()); }
         }
         match &mut self.mode {
             Mode::Gzip(z) => {
@@ -191,6 +194,39 @@ pub(crate) fn inflate<E: From<DvzipError>>(
     }
 }
 
+// The report's thresholds apply to independent blocks, not disk reads or
+// HTTP writes. Times here are NekoDrop measurements: compare ns per input
+// byte to ns per wire byte, using completed TLS writes (not remote ACKs).
+#[derive(Default)]
+struct Costs {
+    blocks: u16,
+    trials: u16,
+    input: u64,
+    output: u64,
+    cpu_ns: u128,
+    wire: u64,
+    write_ns: u128,
+    writes: u16,
+}
+
+impl Costs {
+    fn trial(&mut self, input: usize, output: usize, ns: u128) {
+        self.trials += 1;
+        self.input += input as u64;
+        self.output += output as u64;
+        self.cpu_ns += ns;
+    }
+
+    fn poor_ratio(&self) -> bool {
+        self.trials >= 11 && self.output * 5 > self.input * 4
+    }
+
+    fn cpu_bound(&self) -> bool {
+        self.blocks >= 21 && self.writes >= 2 && self.write_ns != 0 &&
+            self.cpu_ns * self.wire as u128 > 2 * self.write_ns * self.input as u128
+    }
+}
+
 /// Cuts a stream into DVZip blocks, compressing a block only when that makes
 /// it smaller, and skipping the attempt on sustained runs of media that do not
 /// shrink (re-probing so a mixed archive still compresses).
@@ -198,6 +234,9 @@ pub struct Encoder {
     z: Compress,
     scratch: Vec<u8>,
     held: Vec<u8>,
+    size: usize,
+    costs: Costs,
+    cpu_skip: u8,
     streak: u8,
     skip: u8,
 }
@@ -210,12 +249,62 @@ impl Default for Encoder {
 
 impl Encoder {
     pub fn new() -> Self {
+        Self::sized(BLOCK_BYTES)
+    }
+
+    pub(crate) fn sized(size: usize) -> Self {
+        debug_assert!(matches!(size, BLOCK_BYTES | SMALL_BLOCK_BYTES));
         Encoder {
             z: Compress::new(Compression::new(1), true),
-            scratch: vec![0; BLOCK_BYTES + 1024],
-            held: Vec::with_capacity(BLOCK_BYTES),
+            scratch: vec![0; size],
+            held: Vec::with_capacity(size),
+            size,
+            costs: Costs::default(),
+            cpu_skip: 0,
             streak: 0,
             skip: 0,
+        }
+    }
+
+    pub(crate) fn written(&mut self, bytes: usize, elapsed: std::time::Duration) {
+        if bytes > 0 && !elapsed.is_zero() {
+            self.costs.wire += bytes as u64;
+            self.costs.write_ns += elapsed.as_nanos();
+            self.costs.writes = self.costs.writes.saturating_add(1);
+        }
+    }
+
+    /// Limit one pipeline slot to one complete compression block.
+    pub(crate) fn room(&self) -> usize { self.size - self.held.len() }
+
+    /// The next full stored block can go from the file straight into a
+    /// recycled HTTP frame. Re-check structured data before publishing it.
+    pub(crate) fn read_stored(&mut self, f: &mut impl std::io::Read, want: usize,
+                              out: &mut Vec<u8>) -> std::io::Result<bool> {
+        if !self.held.is_empty() || want != self.size || self.costs.blocks >= 501 ||
+            (self.skip == 0 && self.cpu_skip == 0) {
+            return Ok(false);
+        }
+        let at = out.len();
+        out.extend_from_slice(&(STORED | want as u32).to_be_bytes());
+        out.resize(at + 4 + want, 0);
+        f.read_exact(&mut out[at+4..])?;
+        if self.skip != 0 && Self::looks_structured(&out[at+4..]) {
+            let input = out.split_off(at + 4);
+            out.truncate(at);
+            self.block(&input, out);
+        } else {
+            self.costs.blocks += 1;
+            self.advance_skip();
+        }
+        Ok(true)
+    }
+
+    fn advance_skip(&mut self) {
+        self.skip = self.skip.saturating_sub(1);
+        self.cpu_skip = self.cpu_skip.saturating_sub(1);
+        if self.skip == 0 && self.cpu_skip == 0 {
+            self.costs = Costs::default();
         }
     }
 
@@ -234,18 +323,31 @@ impl Encoder {
     }
 
     fn block(&mut self, block: &[u8], out: &mut Vec<u8>) {
+        if self.costs.blocks >= 501 {
+            self.costs = Costs::default();
+            self.cpu_skip = 0;
+            self.skip = 0;
+            self.streak = 0;
+        }
+        self.costs.blocks += 1;
         if self.skip > 0 && Self::looks_structured(block) {
             self.skip = 0;
+            self.streak = 0;
+            self.costs = Costs::default();
         }
-        let packed = if self.skip > 0 {
-            self.skip -= 1;
+        let packed = if self.skip > 0 || self.cpu_skip > 0 {
+            self.advance_skip();
             None
         } else {
+            let started = std::time::Instant::now();
             self.z.reset();
             let limit = block.len().min(self.scratch.len());
             let r = self.z.compress(block, &mut self.scratch[..limit], FlushCompress::Finish);
             let n = self.z.total_out() as usize;
             let ok = matches!(r, Ok(Status::StreamEnd)) && n < block.len();
+            self.costs.trial(block.len(), if ok { n } else { block.len() }, started.elapsed().as_nanos());
+            if self.costs.poor_ratio() { self.skip = 32; }
+            if self.costs.cpu_bound() { self.cpu_skip = 32; }
             if ok {
                 self.streak = 0;
                 Some(n)
@@ -272,10 +374,10 @@ impl Encoder {
     /// Take more of the stream; appends whole blocks to `out`.
     pub fn push(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
         if !self.held.is_empty() {
-            let take = (BLOCK_BYTES - self.held.len()).min(data.len());
+            let take = (self.size - self.held.len()).min(data.len());
             self.held.extend_from_slice(&data[..take]);
             data = &data[take..];
-            if self.held.len() < BLOCK_BYTES {
+            if self.held.len() < self.size {
                 return;
             }
             let held = std::mem::take(&mut self.held);
@@ -283,8 +385,8 @@ impl Encoder {
             self.held = held;
             self.held.clear();
         }
-        while data.len() >= BLOCK_BYTES {
-            let (b, rest) = data.split_at(BLOCK_BYTES);
+        while data.len() >= self.size {
+            let (b, rest) = data.split_at(self.size);
             self.block(b, out);
             data = rest;
         }
@@ -303,6 +405,57 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_stored_read_keeps_mixed_content_order() {
+        let mut enc = Encoder::new();
+        enc.skip = 32;
+        let media = (0..BLOCK_BYTES).map(|k| k as u8).collect::<Vec<_>>();
+        let text = vec![b'a'; BLOCK_BYTES];
+        let mut bytes = Vec::new();
+        assert!(enc.read_stored(&mut media.as_slice(), BLOCK_BYTES, &mut bytes).unwrap());
+        assert_eq!(bytes.len(), BLOCK_BYTES + 4);
+        assert!(enc.read_stored(&mut text.as_slice(), BLOCK_BYTES, &mut bytes).unwrap());
+        assert!(bytes.len() < BLOCK_BYTES + 4096);
+        assert_eq!(decode(&bytes, 53), [media, text].concat());
+    }
+
+    #[test]
+    fn ratio_and_time_gates_are_strict() {
+        let mut c = Costs::default();
+        for _ in 0..10 { c.trial(100, 80, 200); }
+        assert!(!c.poor_ratio());
+        c.trial(100, 80, 200);
+        assert!(!c.poor_ratio());
+        c.output += 1;
+        assert!(c.poor_ratio());
+        c.wire = 100;
+        c.writes = 2;
+        c.write_ns = 100;
+        c.blocks = 21;
+        assert!(!c.cpu_bound());
+        c.cpu_ns += 1;
+        assert!(c.cpu_bound());
+        c.blocks = 20;
+        assert!(!c.cpu_bound());
+    }
+
+    #[test]
+    fn recovers_at_window_limit_and_after_media() {
+        let mut enc = Encoder::new();
+        enc.costs.blocks = 501;
+        enc.cpu_skip = 30;
+        let mut wire = Vec::new();
+        let plain = vec![42; BLOCK_BYTES];
+        enc.push(&plain, &mut wire);
+        assert_eq!(enc.costs.blocks, 1);
+        assert_eq!(enc.cpu_skip, 0);
+        enc.skip = 32;
+        enc.push(&plain, &mut wire);
+        assert_eq!(enc.skip, 0);
+        assert!(wire.len() < plain.len());
+        assert_eq!(decode(&wire, 1), plain.repeat(2));
+    }
 
     fn decode(body: &[u8], step: usize) -> Vec<u8> {
         let mut d = Decoder::new();

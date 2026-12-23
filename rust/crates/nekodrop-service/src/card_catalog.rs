@@ -47,6 +47,8 @@ const BE201_ARL_SUBSYS_IDS: [&str; 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChipKind {
     Iwx,
+    /// Intel 9000-series (Wireless-AC 9560, 8086:A370): nekodrop-radio-iwm.exe (iwmradio/). On-demand only.
+    Iwm,
     Rtl8852,
     /// RTL8821CE (10EC:C821, Jaguar2 C8821C, 1T1R) on the devourer 88xx PCIe plane.
     Rtl8821,
@@ -61,9 +63,10 @@ pub enum ChipKind {
 }
 
 impl ChipKind {
-    /// All 10 built-in chip kinds (excluding external `Plugin`).
+    /// All 11 built-in chip kinds (excluding external `Plugin`).
     pub const BUILTINS: &'static [ChipKind] = &[
         ChipKind::Iwx,
+        ChipKind::Iwm,
         ChipKind::Rtl8852,
         ChipKind::Rtl8821,
         ChipKind::Rtl8852Usb,
@@ -122,6 +125,15 @@ impl AdapterCapabilities {
         supports_concurrent_wifi: true,
         supports_fast_send: true,
         supports_aggregate: true,
+        min_bar_bytes: 0x2000,
+        station_on_24ghz: true,
+    };
+    /// Intel 9000-series (Wireless-AC 9560, 8086:A370): monitor and inject only (on-demand),
+    /// 8 KiB BAR0, no Wi-Fi 6 / HE80.
+    pub const IWM: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
@@ -541,6 +553,18 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             AdapterCapabilities::BE200,
             INTEL_PROVIDERS,
             Some("be200"),
+        ),
+        // Intel 9000-series CNVi (Wireless-AC 9560, 8086:A370, iwmradio/):
+        // experimental, AWDL monitor and inject only (on-demand), 8 KiB BAR0.
+        pcie(
+            "8086",
+            "A370",
+            "Intel",
+            "Wireless-AC 9560 (9000, experimental)",
+            ChipKind::Iwm,
+            AdapterCapabilities::IWM,
+            INTEL_PROVIDERS,
+            None,
         ),
         // Realtek RTL8852CE / RTL8822CE / RTL8821CE / RTL8852BE (5)
         pcie(
@@ -1216,9 +1240,28 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_42_active_unique_valid_profiles() {
+    fn iwm_9560_is_an_active_on_demand_profile() {
+        let id = r"PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&11583659&0&A3";
+        let p = match_active(id).expect("8086:A370 must be active");
+        assert_eq!(p.hardware_id(), r"PCI\VEN_8086&DEV_A370");
+        assert_eq!(p.vendor_name, "Intel");
+        assert_eq!(p.family_name, "Wireless-AC 9560 (9000, experimental)");
+        assert_eq!(p.bus, RadioBus::Pci);
+        assert_eq!(p.chip, ChipKind::Iwm);
+        assert_eq!(p.capabilities, AdapterCapabilities::IWM);
+        assert!(!p.capabilities.supports_concurrent_wifi);
+        assert_eq!(p.capabilities.min_bar_bytes, 0x2000);
+        assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
+        assert!(is_vendor_provider_match(&p, "Intel"));
+        assert!(!is_vendor_provider_match(&p, "winairdrop project"));
+        assert!(match_active(r"pci\ven_8086&dev_a370").is_some());
+        assert!(match_active(r"PCI\VEN_8086&DEV_A3700").is_none());
+    }
+
+    #[test]
+    fn catalog_has_43_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 42);
+        assert_eq!(profiles.len(), 43);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();

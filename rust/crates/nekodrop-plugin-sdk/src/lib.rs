@@ -263,11 +263,33 @@ impl PluginContext {
 
     /// Emits `{"event":"peer",...}`.
     pub fn emit_peer(&self, id: &str, name: &str, model: Option<&str>) {
+        self.emit_peer_status(id, name, model, None, None);
+    }
+
+    /// Emit a complete peer snapshot again when availability changes.
+    /// None means unknown. Supply the SHA-256 hex digest of the local account
+    /// or node ID only when the peer ID is stable within that scope.
+    pub fn emit_peer_status(
+        &self,
+        id: &str,
+        name: &str,
+        model: Option<&str>,
+        online: Option<bool>,
+        stable_scope: Option<&str>,
+    ) {
         let mut msg = serde_json::json!({
             "event": "peer",
             "id": id,
             "name": name,
         });
+        if let Some(online) = online {
+            msg["presence"] = Value::from(if online { "online" } else { "offline" });
+        }
+        if let Some(scope) = stable_scope.filter(|s| {
+            s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            msg["stableScope"] = Value::String(scope.to_ascii_lowercase());
+        }
         if let Some(model) = model {
             if !model.is_empty() {
                 msg["model"] = Value::String(model.to_string());
@@ -974,6 +996,24 @@ mod tests {
 
         assert_eq!(stdout.contents(), "{\"do\":\"hello\"}\n[1,2,3]\n");
         assert_eq!(stderr.contents(), "first\nsecond line\n");
+    }
+
+    #[test]
+    fn peer_metadata_is_optional() {
+        let (ctx, out, _) = make_ctx();
+        let scope = "A".repeat(64);
+        ctx.emit_peer("one", "Phone", None);
+        ctx.emit_peer_status("one", "Phone", None, Some(false), Some(&scope));
+        ctx.emit_peer_status("one", "Phone", None, None, Some("invalid"));
+        ctx.emit_peer_status("one", "Phone", Some("Tablet"), Some(true), None);
+        let events = out.values();
+        assert_eq!(events[0], json!({"event":"peer", "id":"one", "name":"Phone"}));
+        assert_eq!(events[2], events[0]);
+        assert_eq!(events[1]["stableScope"], scope.to_ascii_lowercase());
+        assert_eq!(events[1]["presence"], "offline");
+        assert_eq!(events[3]["presence"], "online");
+        assert_eq!(events[3]["model"], "Tablet");
+        assert!(events[3].get("stableScope").is_none());
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod identity;
 mod general;
 mod forms;
 mod targets;
+mod linked;
 mod hardware;
 mod network;
 mod module_fields;
@@ -223,6 +224,7 @@ struct Ui {
     sort: bool,
     quick_popup: Option<Instant>,
     wlan: wireless::Form,
+    links_ui:linked::Panel,
     plugin_peer:Option<(String,String,f32,f32)>,
     recv_popup: Option<Instant>,
     contacts: bool,
@@ -290,6 +292,7 @@ impl Ui {
             sort: false,
             quick_popup: None,
             wlan: Default::default(),
+            links_ui:Default::default(),
             plugin_peer:None,
             recv_popup: None,
             contacts: false,
@@ -439,6 +442,7 @@ impl Ui {
             .find(|h| h.read(cx).is_ok_and(|u| u.page == page))
         {
             let _ = existing.update(cx, |ui, w, cx| {
+                if page==Send && self.links_ui.open(){ui.links_ui=self.links_ui.clone();cx.notify();}
                 if page==Main {
                     ui.navigate(settings,w,cx);
                 }
@@ -463,6 +467,7 @@ impl Ui {
         child.scene = Default::default();
         child.start = Instant::now();
         child.plugin_peer=None;
+        if page!=Send{child.links_ui=Default::default();}
         child.recv_popup = None;
         child.quick_popup = None;
         child.language_open = None;
@@ -689,6 +694,7 @@ impl Render for Ui {
                 .on_drag(ExternalPaths::default(),|paths,_,_,cx|cx.new(|_|paths.clone()))
         ));
         let content=self.peer_options(content,width,height,cx);
+        let content = self.links_overlay(content,width,height,cx);
         let content = self.note(content, width, height, cx);
         let background=material::root(w,cx,matches!(self.page,Main|Send));
         let content=self.panel_frame(content,w).bg(background);
@@ -696,6 +702,7 @@ impl Render for Ui {
         if self.nav.tab.is_none() && matches!(self.page, Main | Send) {
             // MainWindow.xaml.cs:352 / SendWindow.xaml.cs:74 bind Ctrl+V to paste.
             content.on_key_down(cx.listener(|s, e: &KeyDownEvent, _w, cx| {
+                if s.links_ui.open() {return;}
                 if e.keystroke.modifiers.control && e.keystroke.key == "v" {
                     s.paste();
                     cx.stop_propagation();

@@ -196,7 +196,9 @@ impl Ui {
             }
             if radar {
                 let (dx, dy) = track.map_or_else(|| node(i, n, r), |t| t.position(r, self.still));
-                let label_width=super::radar::caption_width(dx,dy,w,n,r);
+                let (caption_dx,label_width)=super::radar::caption_box(dx,dy,w,n,r);
+                let caption_x=56.+caption_dx-dx;
+                let status=super::radar::radar_status(p,label_width,cx);
                 let (x, y) = (w / 2. + dx, super::radar::hub_y(h) + dy);
                 let t = if done && animated {
                     track.map_or(1., |p| p.completed.elapsed().as_secs_f32())
@@ -258,9 +260,9 @@ impl Ui {
                     } else {
                         1.
                     }))
-                    .child(center(56., 67., label_width.min(124.), name, 12.5, INK).font_weight(FontWeight::MEDIUM));
+                    .child(center(caption_x, 67., label_width.min(124.), name, 12.5, INK).font_weight(FontWeight::MEDIUM));
                 if !waiting {
-                    item = item.child(numeric(center(56., 85., label_width, status, 11.5, color)))
+                    item = item.child(numeric(center(caption_x, 85., label_width, status, 11.5, color)))
                 }
                 if transferring(p) {
                     item = item.child(super::radar::ring(

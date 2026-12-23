@@ -351,6 +351,22 @@ impl PluginBridgeEngine {
         }
 
         let mut copy = obj.clone();
+        if ev == "peer" {
+            // Metadata is advisory. Keep legacy snapshots unchanged and never
+            // discard an otherwise valid peer because an optional field is bad.
+            if !matches!(
+                copy.get("presence").and_then(Value::as_str),
+                Some("online" | "offline" | "unknown")
+            ) {
+                copy.remove("presence");
+            }
+            if let Some(Value::String(mut scope)) = copy.remove("stableScope") {
+                if scope.len() == 64 && scope.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    scope.make_ascii_lowercase();
+                    copy.insert("stableScope".into(), Value::String(scope));
+                }
+            }
+        }
         if PEER_EVENTS.contains(&ev) {
             copy.insert("id".into(), Value::String(format!("{}{id}", self.peer_prefix)));
         } else if REQUEST_EVENTS.contains(&ev) {
@@ -454,8 +470,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn npp_user_v3_isolation_sanitization_and_dynamic_network() {
+    fn test_engine() -> PluginBridgeEngine {
         let json = r#"{
           "api": 3,
           "id": "org.example.v3",
@@ -468,7 +483,39 @@ mod tests {
           "capabilities": ["send-urls", "dynamic-network", "radio-yield"]
         }"#;
         let manifest = PluginManifest::parse(json, false).unwrap();
-        let engine = PluginBridgeEngine::new(manifest, PathBuf::from("."));
+        PluginBridgeEngine::new(manifest, PathBuf::from("."))
+    }
+
+    #[test]
+    fn peer_metadata_is_optional() {
+        let engine = test_engine();
+        let forward = |msg: Value| match engine.process_incoming(&msg, Instant::now()) {
+            IncomingDecision::ForwardEvent(v) => v,
+            other => panic!("expected peer, got {other:?}"),
+        };
+        let peer = json!({"event":"peer", "id":"p1", "name":"Phone"});
+        let legacy = forward(peer.clone());
+        assert!(legacy.get("presence").is_none());
+        assert!(legacy.get("stableScope").is_none());
+        let mut update = peer.clone();
+        update["stableScope"] = json!("A".repeat(64));
+        for presence in ["online", "offline", "unknown"] {
+            update["presence"] = json!(presence);
+            let v = forward(update.clone());
+            assert_eq!(v["id"], "plugin:org.example.v3:p1");
+            assert_eq!(v["presence"], presence);
+            assert_eq!(v["stableScope"], "a".repeat(64));
+        }
+        for invalid in [json!("short"), json!("z".repeat(64)), json!(false)] {
+            update["stableScope"] = invalid.clone();
+            update["presence"] = invalid;
+            assert_eq!(forward(update.clone()), legacy);
+        }
+    }
+
+    #[test]
+    fn npp_user_v3_isolation_sanitization_and_dynamic_network() {
+        let engine = test_engine();
         assert!(engine.runs_without_lan());
         assert!(engine.supports_dynamic_network());
         assert!(engine.sends_urls());

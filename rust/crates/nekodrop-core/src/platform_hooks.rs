@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// Canonical product version matching `installer/nekodrop.iss` `#define AppVersion`.
 /// Never use crate Cargo `0.1.0` for `minNekodrop` or `Updater` comparisons.
-pub const APP_VERSION: &str = "3.6.2";
+pub const APP_VERSION: &str = "3.6.3";
 
 /// Windows DPAPI encryption seam for `ModuleSettings` (`secret` fields).
 pub trait DpapiCipher: Send + Sync {

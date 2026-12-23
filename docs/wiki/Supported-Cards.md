@@ -56,7 +56,7 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | Realtek RTL8832CU / RTL8852CU · USB | 2357:0150 | 按需 · USB | Gold | TP-Link，200 MB 双向实测。 [#531](https://github.com/zheznanohana/nekodrop/issues/531) |
 | Realtek RTL8821CU · USB | 0BDA:C820 · MI_02 | 按需 · USB | Silver | 仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。 [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599) |
 | Realtek RTL8811CU · USB | 0BDA:C811 | 按需 · USB | Silver | 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
-| Intel AC 9560 · Jefferson Peak | 8086:A370 | 按需 | 适配中 | 社区原型已有双向记录，等待合并与回归。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
+| Intel AC 9560 · Jefferson Peak | 8086:A370 | 按需 | Silver | 实验性按需，社区有双向记录，仅 A370。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
 | Intel BE213 | 8086:E340 · 03148086 | 同时 / 按需 🧪 | 适配中 | 仅 03148086 社区分支验证；尚未合入。 [#654](https://github.com/zheznanohana/nekodrop/issues/654) |
 | Realtek ASUS USB-AC58 / RTL8812BU | 0B05:19AA | 按需 · USB | 适配中 | 草稿，待编译及实机验证。 [#574](https://github.com/zheznanohana/nekodrop/issues/574) |
 | AIC AIC8800D80 · USB | A69C:8D81 · MI_02 | 按需 · USB | 适配中 | 已观测收帧，待对端确认空口发送。 [#630](https://github.com/zheznanohana/nekodrop/issues/630) |

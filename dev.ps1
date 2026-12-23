@@ -8,7 +8,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $targets = @{ intel='build-radio.ps1'; mt='build-radio-mt.ps1'; mtk='build-radio-mtk.ps1'
-              rtl='build-radio-rtl.ps1'; rtw89='build-radio-rtw89.ps1' }
+              rtl='build-radio-rtl.ps1'; rtw89='build-radio-rtw89.ps1'; iwm='build-radio-iwm.ps1' }
 $env:PYTHONUTF8 = '1'
 $lab = Join-Path $PSScriptRoot 'scripts\card_lab.py'
 function Run-Lab([string[]]$Argv) {
@@ -29,10 +29,10 @@ if ($Action -eq 'doctor') {
     return
 }
 if ($Action -in 'setup','build') {
-    if (!$Value -or !$targets.ContainsKey($Value)) { throw 'Select intel, mt, mtk, rtl or rtw89' }
+    if (!$Value -or !$targets.ContainsKey($Value)) { throw 'Select intel, iwm, mt, mtk, rtl or rtw89' }
     if ($Action -eq 'setup') {
         $fetch = Join-Path $PSScriptRoot 'scripts\fetch-deps.ps1'
-        if ($Value -eq 'rtw89') { & $fetch -Rtw89Only } else { & $fetch }
+        if ($Value -eq 'rtw89') { & $fetch -Rtw89Only } elseif ($Value -eq 'iwm') { & $fetch -IwmOnly } else { & $fetch }
     } else {
         & (Join-Path "$PSScriptRoot\scripts" $targets[$Value])
     }

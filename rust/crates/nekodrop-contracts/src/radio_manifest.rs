@@ -719,6 +719,7 @@ mod tests {
     fn parses_all_repo_radio_manifests() {
         let cases = [
             ("iwxradio", "nekodrop-iwxradio", "nekodrop-radio.exe"),
+            ("iwmradio", "nekodrop-iwmradio", "nekodrop-radio-iwm.exe"),
             ("mtradio", "nekodrop-mtradio", "nekodrop-radio-mt.exe"),
             ("mtkradio", "nekodrop-mtkradio", "nekodrop-radio-mtk.exe"),
             ("rtw89radio", "nekodrop-rtw89radio", "nekodrop-radio-rtw89.exe"),

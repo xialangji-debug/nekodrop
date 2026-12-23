@@ -632,27 +632,27 @@ fn resolve_characteristic(
     uuid_u128: u128,
     label: &str,
 ) -> std::result::Result<GattCharacteristic, String> {
-    let res = service
-        .GetCharacteristicsForUuidWithCacheModeAsync(
-            GUID::from_u128(uuid_u128),
-            BluetoothCacheMode::Uncached,
-        )
-        .map_err(|e| format!("{label} lookup: {e}"))?
-        .get()
-        .map_err(|e| format!("{label} get: {e}"))?;
-    let status = res.Status().ok();
-    if status != Some(GattCommunicationStatus::Success) {
-        return Err(format!("{label} lookup failed: {status:?}"));
+    // An empty result while the peer is waking is not a permanent absence.
+    // Retry discovery only, never a write or a transfer.
+    for attempt in 0..3 {
+        let res = service
+            .GetCharacteristicsForUuidWithCacheModeAsync(
+                GUID::from_u128(uuid_u128), BluetoothCacheMode::Uncached,
+            )
+            .map_err(|e| format!("{label} lookup: {e}"))?
+            .get()
+            .map_err(|e| format!("{label} get: {e}"))?;
+        let status = res.Status().ok();
+        if status != Some(GattCommunicationStatus::Success) {
+            return Err(format!("{label} lookup failed: {status:?}"));
+        }
+        let chars = res.Characteristics().map_err(|e| format!("{label} list: {e}"))?;
+        if chars.Size().map_err(|e| format!("{label} size: {e}"))? > 0 {
+            return chars.GetAt(0).map_err(|e| format!("{label} GetAt(0): {e}"));
+        }
+        if attempt < 2 { thread::sleep(Duration::from_millis(300)); }
     }
-    let chars = res
-        .Characteristics()
-        .map_err(|e| format!("{label} list: {e}"))?;
-    if chars.Size().unwrap_or(0) == 0 {
-        return Err(format!("{label} characteristic missing"));
-    }
-    chars
-        .GetAt(0)
-        .map_err(|e| format!("{label} GetAt(0): {e}"))
+    Err(format!("{label} characteristic missing"))
 }
 
 fn read_device_info_from_char(
@@ -1127,6 +1127,7 @@ fn run_send_job(
     payload: OutgoingPayload,
     cancel: Arc<AtomicBool>,
     radio_gate: Arc<ServiceRadioGate>,
+    stage: &mut &'static str,
 ) -> SendOutcome {
     struct SendBusyGuard {
         id: String,
@@ -1151,12 +1152,14 @@ fn run_send_job(
     // so Intel AX200 connects cleanly without 2.4 GHz WFD Intensive listen contention.
     let pending_gatt = MtaGattSession::spawn_open(ble_address, addr_type);
 
+    *stage = "handoff";
     let handback_waited = match radio_gate.wait_until_windows_owns_wifi(&cancel, Duration::from_secs(15)) {
         Ok(w) => w,
         Err(e) if e == "cancelled" => return SendOutcome::Cancelled,
         Err(e) => return SendOutcome::Failed(e),
     };
 
+    *stage = "prepare";
     let prepared = match match payload {
         OutgoingPayload::Files(paths) => prepare_zip(&paths, &cancel),
         OutgoingPayload::Urls(urls) => prepare_urls_zip(&urls, &cancel),
@@ -1179,12 +1182,14 @@ fn run_send_job(
     }
     wait_for_wfd_adapters_down(Duration::from_secs(2));
 
+    *stage = "gatt";
     let gatt_session = match pending_gatt.wait(&cancel) {
         Ok(s) => s,
         Err(e) if e == "cancelled" => return SendOutcome::Cancelled,
         Err(e) => return SendOutcome::Failed(e),
     };
 
+    *stage = "wifi-direct";
     let before = list_wifi_adapters();
     let req_ssid = generate_random_ssid();
     let req_psk = generate_random_psk();
@@ -1210,6 +1215,7 @@ fn run_send_job(
     let Some(go_index) = adapter.if_index else {
         return SendOutcome::Failed("Wi-Fi Direct interface unavailable".into());
     };
+    *stage = "server";
     let server = match SenderServer::start(
         device_name,
         sender_id.clone(),
@@ -1237,6 +1243,7 @@ fn run_send_job(
         return SendOutcome::Cancelled;
     }
 
+    *stage = "negotiate";
     let cache_key = xiaomi_warmup_cache_key(&peer_name, ble_address);
     if is_xiaomi && ap.ssid.is_empty() {
         let is_warm = xiaomi_warm_cache()
@@ -1267,6 +1274,7 @@ fn run_send_job(
     }
     drop(gatt_session);
 
+    *stage = "transfer";
     send_event(&id, "asking", json!({"total": total_size}));
     let outcome = server.wait_outcome(&cancel, Duration::from_secs(120));
     if is_xiaomi {
@@ -1634,6 +1642,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                         let gate_ref = Arc::clone(&radio_gate);
                         send_event(&id, "connecting", json!({}));
                         thread::spawn(move || {
+                            let mut stage = "setup";
                             let out = run_send_job(
                                 id.clone(),
                                 ble_address,
@@ -1644,6 +1653,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                                 payload,
                                 cancel,
                                 gate_ref,
+                                &mut stage,
                             );
                             jobs_ref.lock().unwrap().remove(&id);
                             match out {
@@ -1651,7 +1661,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                                 SendOutcome::Declined => send_event(&id, "declined", json!({})),
                                 SendOutcome::Cancelled => send_event(&id, "cancelled", json!({})),
                                 SendOutcome::Failed(reason) => {
-                                    send_event(&id, "failed", json!({"reason": reason}))
+                                    send_event(&id, "failed", json!({"reason": reason, "txStage": stage}))
                                 }
                             }
                         });

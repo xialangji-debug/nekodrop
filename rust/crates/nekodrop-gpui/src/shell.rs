@@ -37,11 +37,12 @@ pub(super) fn invalid_staged(files: &[String]) -> Vec<String> {
 pub(super) fn snapshot(s: &Settings, state: &Snapshot) -> ShellUiSnapshot {
     let mut devices = Vec::new();
     let mut tray_only = Vec::new();
-    for p in &state.devices {
+    let cards=linked::cards(&state.links,&state.devices,&state.ignored_links);
+    for p in &cards {
         let ask = &p["ask"];
         let get = |k: &str| p[k].as_str().unwrap_or_default().to_owned();
         let card = ShellPeerCard {
-            id: get("id"),
+            id: if p["canCancel"]==true && p["rawId"].is_string(){get("rawId")}else{get("id")},
             name: get("name"),
             model: get("model"),
             protocol: get("protocol"),
@@ -59,7 +60,7 @@ pub(super) fn snapshot(s: &Settings, state: &Snapshot) -> ShellUiSnapshot {
             receive_progress: ask["progress"].as_f64().unwrap_or_default().clamp(0., 1.),
             receive_progress_known: ask["receiveProgressKnown"] == true,
         };
-        if card.for_ask || p["stale"] == true || p["unsupported"] == true {
+        if card.for_ask || p["presence"]=="offline" || p["stale"] == true || p["unsupported"] == true {
             if card.receive_waiting || card.receive_receiving || card.is_busy() {
                 tray_only.push(card)
             }
@@ -258,6 +259,10 @@ async fn drive(
      // explicit open action (no paths and no targets) opens a send window.
      if items.is_empty() { open=Some(Send) } else { ui.stage_files(items) }
  }
+ else if linked::is_group_drop(&ui.state.links,&ui.state.raw_peers,&target_ids){
+     ui.float_links(&target_ids,items);
+     open=Some(Send);
+ }
  else{l.send(Action::Transfer("send_to_devices",json!({"deviceIds":target_ids,"files":if items.is_empty(){serde_json::Value::Null}else{json!(items)}})))}
  }
  E::DragFloatAddFiles=>ui.pick(None),
@@ -341,6 +346,7 @@ async fn drive(
                         main_was_open |= page == Main;
                         ui.open_tab(page, tab.filter(|_| page == Page::Settings), cx);
                     }
+                    if page==Send {ui.links_ui.close();}
                     cx.activate(true)
                 }
                 let now = crate::finder::is_open(cx) || cx

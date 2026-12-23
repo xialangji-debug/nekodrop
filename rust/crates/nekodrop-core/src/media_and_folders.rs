@@ -902,6 +902,7 @@ impl SendRules {
             "same_name" => "send.sameNameShort",
             "unreadable" => "send.unreadableShort",
             "receiver_changed" | "gone" => "send.reselect",
+            "unconfirmed" => "send.unconfirmed",
             "mta_v1_receive_only" => "dev.mtaV1",
             "mtav1_concurrent" => "mtav1.concurrentHint",
             _ => "send.genericFailure",

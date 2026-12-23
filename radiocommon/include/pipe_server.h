@@ -3,6 +3,7 @@
  * Overlapped I/O with optional zero-copy shared-memory data plane (RadioShmServer).
  * Publishes `_connected` only after RADIO_LINK_HELLO leaves so RX frames can never precede HELLO. */
 #pragma once
+#include "airtime.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -158,7 +159,7 @@ public:
     if (!hdr.empty()) std::memcpy(_rx_batch.data() + at + sizeof(header), hdr.data(), hdr.size());
     if (!body.empty())
       std::memcpy(_rx_batch.data() + at + sizeof(header) + hdr.size(), body.data(), body.size());
-    if (_rx_batch.size() >= kBatchFlushBytes) {
+    if (nd_batch_ready(static_cast<uint32_t>(_rx_batch.size()), static_cast<uint32_t>(total_len), kBatchFlushBytes)) {
       const bool ok = write_all(_rx_batch.data(), static_cast<DWORD>(_rx_batch.size()));
       _rx_batch.clear();
       return ok;
@@ -178,7 +179,7 @@ public:
     std::memcpy(_rx_batch.data() + at, &header, sizeof(header));
     if (!payload.empty())
       std::memcpy(_rx_batch.data() + at + sizeof(header), payload.data(), payload.size());
-    if (_rx_batch.size() >= kBatchFlushBytes) {
+    if (nd_batch_ready(static_cast<uint32_t>(_rx_batch.size()), static_cast<uint32_t>(payload.size()), kBatchFlushBytes)) {
       const bool ok = write_all(_rx_batch.data(), static_cast<DWORD>(_rx_batch.size()));
       _rx_batch.clear();
       return ok;

@@ -4422,7 +4422,7 @@ dependencies = [
 
 [[package]]
 name = "nekodrop-mcp"
-version = "3.6.2"
+version = "3.6.3"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
@@ -4459,6 +4459,7 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cbc",
+ "flate2",
  "hex",
  "nekodrop-plugin-sdk",
  "nekodrop-transfer",
@@ -4482,6 +4483,7 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "ctr",
+ "flate2",
  "hex",
  "nekodrop-plugin-sdk",
  "nekodrop-transfer",
@@ -10034,7 +10036,6 @@ dependencies = [
  "flate2",
  "indexmap",
  "memchr",
- "zopfli",
 ]
 
 [[package]]
@@ -10048,18 +10049,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zopfli"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
 
 [[package]]
 name = "zune-core"

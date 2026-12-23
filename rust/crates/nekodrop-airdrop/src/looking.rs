@@ -36,6 +36,7 @@ pub const BEACON_REPULSE_COOLDOWN: Duration = Duration::from_secs(15);
 /// can take over a minute. So a signal unanswered by now is sent again, this many times.
 pub const WAKE_ANSWER_WAIT: Duration = Duration::from_secs(8);
 pub const WAKE_RETRIES: u8 = 2;
+const PEER_CHANGE_COOLDOWN: Duration = Duration::from_secs(60);
 pub const POST_SEND_HOLD: Duration = Duration::from_secs(8);
 pub const BEACON_YIELD_AFTER: Duration = Duration::from_secs(3);
 pub const BEACON_RESUME_AFTER: Duration = Duration::from_secs(5);
@@ -67,6 +68,7 @@ struct Peer {
     port: u16,
     name: Option<String>,
     model: Option<String>,
+    route: sender::Route,
     // Opaque per-discovery handle. Never expose or persist the certificate.
     target_id: String,
     heard: Instant,
@@ -110,6 +112,7 @@ struct SelectedPeer {
     key: String,
     endpoint: (Ipv6Addr, u16),
     certificate: CertificateDer<'static>,
+    route: sender::Route,
 }
 
 struct Inner {
@@ -128,11 +131,16 @@ struct Inner {
     /// When to see whether the wake signal of an opened window was answered, and
     /// how many more times it may be sent.
     wake_check_at: Option<Instant>,
+    wake_answered: bool,
+    wake_after_loss: bool,
     wake_retries: u8,
     post_send_repulse_at: Option<Instant>,
     /// This computer's address on the link, and a count of its rotations.
     own: Option<Ipv6Addr>,
     addr_gen: u64,
+    // Retain weak handles so that cancelling a task cannot keep discovery quiet.
+    transfers: HashMap<String, std::sync::Weak<SendWatch>>,
+    pulse_gen: u64,
 }
 
 impl Inner {
@@ -148,19 +156,38 @@ impl Inner {
             last_repulse: None,
             began: None,
             wake_check_at: None,
+            wake_answered: false,
+            wake_after_loss: false,
             wake_retries: 0,
             post_send_repulse_at: None,
             own: None,
             addr_gen: 0,
+            transfers: HashMap::new(),
+            pulse_gen: 0,
         }
     }
 
+    fn transfer_since(&self) -> Option<Instant> {
+        self.transfers.values().filter_map(|w| w.upgrade()?.upload_started.get().copied()).min()
+    }
+
     fn uploading(&self, now: Instant) -> bool {
-        self.last_upload.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(750))
+        self.transfer_since().is_some() ||
+            self.last_upload.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(750))
+    }
+
+    fn probe_budget(&self, now: Instant, incoming: bool) -> usize {
+        if incoming || self.uploading(now) { return 0; }
+        let limit: usize = if crate::control::pressure() { 1 }
+            else if self.transfers.is_empty() { 4 } else { 2 };
+        limit.saturating_sub(self.peers.values().filter(|p| p.probing).count())
     }
 
     fn endpoint(&self, certificate: &CertificateDer<'_>) -> Option<(Ipv6Addr, u16)> {
-        self.peers.values().find(|p| p.certificate.as_ref() == Some(certificate)).map(|p| (p.address, p.port))
+        self.peers.values()
+            .filter(|p| !p.superseded && p.certificate.as_ref() == Some(certificate))
+            .max_by_key(|p| (crate::control::confidence(p.heard.elapsed(), p.fail_count, p.shy, true), p.heard))
+            .map(|p| (p.address, p.port))
     }
 
     // Probe completion order can differ from the order of mDNS announcements.
@@ -185,6 +212,12 @@ impl Inner {
         p.certificate = Some(identity.certificate);
         p.name = Some(identity.name);
         p.model = identity.model;
+        p.route = identity.route;
+        // A newly resolved receiver can answer this wake. A Mac may be
+        // continuously discoverable even while the phone is asleep.
+        if !p.model.as_deref().is_some_and(|model| model.contains("Mac")) {
+            self.wake_answered = true;
+        }
         events.say("peer", serde_json::json!({
             "id": key, "targetId": p.target_id, "name": p.name,
             "model": p.model, "address": p.address.to_string(),
@@ -203,6 +236,7 @@ impl Inner {
         Some(SelectedPeer {
             key: key.clone(),
             endpoint: (peer.address, peer.port),
+            route: peer.route.clone(),
             certificate: peer.certificate.clone()?,
         })
     }
@@ -212,35 +246,63 @@ impl Inner {
     /// that slept meanwhile needs a new edge. Never right after the search began,
     /// and never during a send.
     fn may_wake_again(&self, now: Instant) -> bool {
-        !self.hold_until.values().any(|&t| now < t)
+        !self.uploading(now) && !self.hold_until.values().any(|&t| now < t)
             && self.began.is_some_and(|t| now.duration_since(t) >= BEACON_REPULSE_COOLDOWN)
     }
 
     /// The user opened a window, or came back to one, and a wake signal went out.
     fn expect_answer(&mut self, now: Instant) {
         self.wake_check_at = Some(now + WAKE_ANSWER_WAIT);
+        self.wake_answered = false;
         self.wake_retries = WAKE_RETRIES;
+        self.wake_after_loss = false;
     }
 
-    /// Whether the wake signal found nobody and is due again. At most WAKE_RETRIES
-    /// times for each time the user opens a window or returns to it, never without
-    /// end: a beacon repeated in the background pulled iPhones nearby off their Wi-Fi.
+    // An expired phone or a newly seen address can need a fresh edge long
+    // after the window opened. Coalesce address churn and never poll forever.
+    fn peer_change(&mut self, now: Instant, lost: bool) {
+        if !self.peers.values().any(|p| p.name.is_some()) {
+            return;
+        }
+        if self.wake_retries != 0 {
+            self.wake_after_loss |= lost;
+            return;
+        }
+        let due = now + BEACON_REPULSE_COOLDOWN;
+        self.wake_check_at = Some(self.last_repulse.map_or(due, |t| due.max(t + PEER_CHANGE_COOLDOWN)));
+        self.wake_retries = 1;
+        self.wake_after_loss = lost;
+    }
+
+    /// One named receiver can be an always-on Mac. Allow one extra edge
+    /// per search even if a sleeping phone has not appeared in mDNS yet.
     fn wake_unanswered(&mut self, now: Instant) -> bool {
-        if self.wake_retries == 0 || self.wake_check_at.is_none_or(|t| now < t) {
+        let Some(check) = self.wake_check_at else { return false };
+        if self.wake_retries == 0 || now < check {
             return false;
         }
         let busy = self.beacon_held || self.hold_until.values().any(|&t| now < t);
-        if busy || self.peers.values().any(|p| p.name.is_some()) {
+        let answered = self.peers.values().any(|p| p.name.is_some());
+        let pending = self.peers.values().any(|p| !p.superseded && p.name.is_none());
+        let resolved = self.wake_answered || self.wake_retries < WAKE_RETRIES;
+        if busy || (answered && !pending && !self.wake_after_loss && resolved) {
             self.wake_retries = 0;
             return false;
         }
-        // Another pulse went out meanwhile: give that one its time first.
-        if let Some(t) = self.last_repulse.filter(|&t| now < t + WAKE_ANSWER_WAIT) {
-            self.wake_check_at = Some(t + WAKE_ANSWER_WAIT);
+        // Space mixed-list pulses out, including after a manual refresh.
+        let wait = if answered { BEACON_REPULSE_COOLDOWN } else { WAKE_ANSWER_WAIT };
+        if answered && self.wake_retries == WAKE_RETRIES && now < check + (wait - WAKE_ANSWER_WAIT) {
+            return false;
+        }
+        if self.last_repulse.is_some_and(|t| now < t + wait) {
             return false;
         }
         self.wake_retries -= 1;
-        self.wake_check_at = Some(now + WAKE_ANSWER_WAIT);
+        self.wake_after_loss = false;
+        // Keep the proven first wake delay. Give a silent room longer on
+        // the second attempt; a receiver already seen keeps the short delay.
+        let multiplier = if self.peers.is_empty() { 2 } else { 1 };
+        self.wake_check_at = Some(now + WAKE_ANSWER_WAIT * multiplier);
         true
     }
 }
@@ -312,6 +374,15 @@ impl Looking {
         }
     }
 
+    pub(crate) fn resumed(&self) {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.addr_gen = g.addr_gen.wrapping_add(1);
+            g.began = Some(Instant::now());
+        }
+        forget_failures(&self.inner);
+    }
+
     pub fn addr_gen(&self) -> u64 {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).addr_gen
     }
@@ -364,7 +435,7 @@ impl Looking {
                     "post_send"
                 }
             };
-            if g.beacon_held
+            if g.beacon_held || g.transfer_since().is_some()
                 || g.last_repulse
                     .is_some_and(|t| now.duration_since(t) < BEACON_REPULSE_COOLDOWN)
             {
@@ -430,8 +501,14 @@ impl Looking {
         if let Some(tx) = self.stop_tx.take() {
             let _ = tx.send(true);
             if let Some(t) = self.task.take() {
-                let _ = tokio::time::timeout(Duration::from_secs(3), t).await;
+                let mut t = t;
+                if tokio::time::timeout(Duration::from_secs(3), &mut t).await.is_err() {
+                    t.abort();
+                    let _ = t.await;
+                }
             }
+            // A cancelled or panicked browser never reaches its normal epilogue.
+            release_search_beacon(&self.inner).await;
             let named: Vec<String> = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let list: Vec<String> = g
@@ -473,12 +550,17 @@ fn yield_beacon(inner: &Arc<Mutex<Inner>>, incoming: &Incoming) {
     let since = incoming.receiving_for();
     let (beacon, want) = {
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+        let outbound = g.transfer_since();
         let sending = g.hold_until.values().any(|&t| now < t);
-        if since.is_some() {
+        if since.is_some() || outbound.is_some() {
             g.last_receiving = now;
         }
         let held = g.beacon_held;
-        let want = if sending {
+        // Suppress advertising only in the sustained data phase. A stalled
+        // write is not completion, and a queued offer is not a bulk transfer.
+        let want = if let Some(start) = outbound {
+            held || now.saturating_duration_since(start) >= BEACON_YIELD_AFTER
+        } else if sending {
             false
         } else if held {
             now.duration_since(g.last_receiving) < BEACON_RESUME_AFTER
@@ -523,7 +605,7 @@ fn repulse_pending(inner: &Arc<Mutex<Inner>>) {
     }
 }
 
-/// Wakes the iPhones nearby again when the signal found nobody.
+/// Retry a bounded search or a change to the peer list.
 fn wake_again_unanswered(inner: &Arc<Mutex<Inner>>) {
     let now = Instant::now();
     let beacon = {
@@ -563,6 +645,9 @@ async fn run_looking(
         return;
     }
 
+    // WinRT startup can take several seconds. It must not serialize opening
+    // the multicast sockets or processing peers that are already advertising.
+    let mut starting = tokio::task::spawn_blocking(|| Arc::new(Beacon::acquire(true)));
     let own = netif::link_local_address(scope);
     inner.lock().unwrap_or_else(|e| e.into_inner()).own = own;
     let Some(mut browser) = crate::mdns::open_when_ready(&mut stop_rx, || {
@@ -573,30 +658,51 @@ async fn run_looking(
         Browser::new(SERVICE_TYPE, scope, cur_own)
     }).await else { return };
 
-    let beacon = tokio::task::block_in_place(|| Arc::new(Beacon::acquire(true)));
-    let beacon_on = beacon.on;
-    let beacon_said = beacon.said.clone();
-    {
-        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.beacon = Some(beacon.clone());
-        g.expect_answer(Instant::now());
-    }
-    events.say(
-        "looking",
-        serde_json::json!({"on": true, "beacon": beacon_on, "why": beacon_said}),
-    );
-
+    let mut awaiting_beacon = true;
+    let mut retry_beacon = None::<Instant>;
+    let mut beacon_failures = 0u32;
+    let mut seen_pulse = 0;
     loop {
-        let (own_now, uploading) = {
+        let (own_now, uploading, pulse) = {
             let g = inner.lock().unwrap_or_else(|e| e.into_inner());
-            (g.own, g.uploading(Instant::now()))
+            (g.own, g.uploading(Instant::now()), g.pulse_gen)
         };
         if let Some(a) = own_now.filter(|a| Some(*a) != browser.own()) {
             let old = browser.own();
             browser.set_own(a, old);
         }
+        if seen_pulse != pulse {
+            seen_pulse = pulse;
+            browser.reset_pacing();
+        }
         let bulk = uploading || incoming.receiving_for().is_some();
+        if !bulk && !awaiting_beacon && retry_beacon.is_some_and(|t| Instant::now() >= t) {
+            starting = tokio::task::spawn_blocking(|| Arc::new(Beacon::acquire(true)));
+            awaiting_beacon = true;
+            retry_beacon = None;
+        }
         tokio::select! {
+            result = &mut starting, if awaiting_beacon => {
+                awaiting_beacon = false;
+                let (on, reason) = match result {
+                    Ok(beacon) => {
+                        let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        let status = (beacon.on, beacon.said.clone());
+                        if beacon.on { g.expect_answer(Instant::now()); }
+                        g.beacon = Some(beacon);
+                        status
+                    }
+                    Err(_) => (false, "beacon unavailable".to_string()),
+                };
+                events.say("looking", serde_json::json!({"on": true, "beacon": on, "why": reason}));
+                if on {
+                    browser.reset_pacing();
+                } else {
+                    beacon_failures = (beacon_failures + 1).min(4);
+                    retry_beacon = Some(Instant::now() + Duration::from_secs(5 << beacon_failures));
+                }
+                continue;
+            }
             _ = browser.poll_during_transfer(bulk) => {}
             _ = stop_rx.changed() => break,
         }
@@ -622,19 +728,28 @@ async fn run_looking(
             wake_again_unanswered(&inner);
         }
     }
+    release_search_beacon(&inner).await;
+}
 
-    let was_held = inner.lock().unwrap_or_else(|e| e.into_inner()).beacon_held;
-    if was_held {
-        beacon.hold(false);
-    }
-    let b = {
+// Taking the lease makes normal shutdown and the abort fallback idempotent.
+async fn release_search_beacon(inner: &Arc<Mutex<Inner>>) {
+    let (held, beacon) = {
         let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.beacon_held = false;
+        let held = std::mem::take(&mut g.beacon_held);
         g.post_send_repulse_at = None;
         g.wake_retries = 0;
-        g.beacon.take()
+        g.wake_after_loss = false;
+        g.wake_answered = false;
+        g.wake_check_at = None;
+        g.began = None;
+        (held, g.beacon.take())
     };
-    tokio::task::block_in_place(|| drop(b));
+    if let Some(b) = beacon {
+        tokio::task::spawn_blocking(move || {
+            if held { b.hold(false); }
+            drop(b);
+        }).await.ok();
+    }
 }
 
 fn reconcile(
@@ -672,31 +787,50 @@ fn reconcile(
                 gone.push(k);
             }
         }
+        let budget = g.probe_budget(now, receiving);
         let mut probes = Vec::new();
+        let mut added = false;
         for (key, &(address, port, heard)) in &effective {
-            let p = g.peers.entry(key.clone()).or_insert_with(|| Peer {
-                address,
-                port,
-                name: None,
-                model: None,
-                target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
-                heard,
-                superseded: false,
-                certificate: None,
-                probing: false,
-                next_probe: now,
-                shy: false,
-                fail_count: 0,
+            let p = g.peers.entry(key.clone()).or_insert_with(|| {
+                added = true;
+                Peer {
+                    address,
+                    port,
+                    name: None,
+                    model: None,
+                    route: sender::Route::default(),
+                    target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
+                    heard,
+                    superseded: false,
+                    certificate: None,
+                    probing: false,
+                    next_probe: now,
+                    shy: false,
+                    fail_count: 0,
+                }
             });
             if p.refresh(address, port, heard) {
                 gone.push(key.clone());
             }
-            // No background /Discover while a transfer comes in: it shares the
-            // one AWDL channel with the upload (#446).
-            if !receiving && !p.superseded && p.name.is_none() && !p.probing && now >= p.next_probe {
-                p.probing = true;
+            if budget > 0 && !p.superseded && p.name.is_none() && !p.probing && now >= p.next_probe {
                 probes.push((key.clone(), p.target_id.clone(), address, port));
             }
+        }
+        // Oldest due first within each class. Do not mark an unscheduled
+        // candidate as probing: it must be eligible on the next tick.
+        probes.sort_unstable_by_key(|(key, ..)| {
+            let p = &g.peers[key];
+            let score = crate::control::confidence(now.saturating_duration_since(p.heard), p.fail_count, p.shy, false);
+            // An ageing bonus bounds starvation even under continuous new arrivals.
+            let waited = now.saturating_duration_since(p.next_probe).as_secs().min(60) as u32;
+            (!g.hold_until.contains_key(key), std::cmp::Reverse(score + waited * 8), p.next_probe)
+        });
+        probes.truncate(budget);
+        for (key, ..) in &probes {
+            if let Some(p) = g.peers.get_mut(key) { p.probing = true; }
+        }
+        if added || !gone.is_empty() {
+            g.peer_change(now, !gone.is_empty());
         }
         let shy = g.peers.values().filter(|p| p.shy).count();
         (gone, probes, shy)
@@ -714,7 +848,11 @@ fn reconcile(
         let stop = stop_rx.clone();
         let incoming = incoming.clone();
         tokio::spawn(async move {
-            probe_peer(key, target_id, addr, port, scope, stop, events, tls, inner, incoming).await;
+            let mut cancel = stop.clone();
+            tokio::select! {
+                _ = cancel.wait_for(|v| *v) => (),
+                _ = probe_peer(key, target_id, addr, port, scope, stop, events, tls, inner, incoming) => (),
+            }
         });
     }
 }
@@ -740,9 +878,13 @@ fn probe_pause(p: &mut Peer, found: bool, shy: bool, pulsed: bool) -> Duration {
 
 /// A fresh Bluetooth pulse wakes every receiver: probe unnamed peers soon again.
 fn forget_failures(inner: &Arc<Mutex<Inner>>) {
-    for p in inner.lock().unwrap_or_else(|e| e.into_inner()).peers.values_mut() {
+    let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+    g.pulse_gen = g.pulse_gen.wrapping_add(1);
+    let due = Instant::now() + REPULSE_PROBE_WAIT;
+    for p in g.peers.values_mut() {
         if p.name.is_none() {
             p.fail_count = 0;
+            p.next_probe = p.next_probe.min(due);
         }
     }
 }
@@ -783,7 +925,8 @@ async fn probe_peer(
                 _ = stop.wait_for(|s| *s) => true,
             };
             addr_gen = gen_of(&inner);
-            if !stopped && !incoming.busy() {
+            let quiet = inner.lock().unwrap_or_else(|e| e.into_inner()).uploading(Instant::now());
+            if !stopped && !incoming.busy() && !quiet {
                 res = sender::receiver_identity(address, port, scope, tls).await;
             }
         }
@@ -796,10 +939,9 @@ async fn probe_peer(
             log::info!("a receiver at {address} refuses this computer: {e}");
             (None, true, false)
         }
-        Err(ProbeError::Unreachable { detail, .. }) => {
+        Err(ProbeError::Unreachable { kind, detail, .. }) => {
             log::info!("a receiver at {address} does not answer yet: {detail}");
-            let refused = !*stop_rx.borrow()
-                && (detail.contains("10061") || detail.to_ascii_lowercase().contains("refused"));
+            let refused = !*stop_rx.borrow() && kind == std::io::ErrorKind::ConnectionRefused;
             (None, false, refused)
         }
     };
@@ -830,15 +972,17 @@ async fn probe_peer(
         // An old probe can finish after the address has been rediscovered.
         if let Some(p) = g.peers.get_mut(&key).filter(|p| p.target_id == target_id) {
             p.probing = false;
-            p.shy = is_shy;
-            if found.is_none() && g_addr_gen != addr_gen {
+            if g_addr_gen != addr_gen {
+                // Even a successful late response belongs to the old generation.
+                p.shy = false;
                 // The address rotated while this probe ran: it proves nothing.
                 p.fail_count = 0;
                 p.next_probe = Instant::now();
             } else {
+                p.shy = is_shy;
                 p.next_probe = Instant::now() + probe_pause(p, found.is_some(), is_shy, pulsed);
             }
-            if let Some(identity) = found {
+            if let Some(identity) = found.filter(|_| g_addr_gen == addr_gen) {
                 if !stopped && p.address == address && p.port == port {
                     g.publish(&key, identity, &events);
                 }
@@ -853,6 +997,8 @@ pub struct Sending {
     looking: Arc<tokio::sync::Mutex<Looking>>,
     tls: Arc<ClientConfig>,
     watches: Arc<Mutex<HashMap<String, Arc<SendWatch>>>>,
+    slots: Arc<tokio::sync::Semaphore>,
+    lanes: Mutex<HashMap<Vec<u8>, std::sync::Weak<tokio::sync::Semaphore>>>,
 }
 
 impl Sending {
@@ -868,6 +1014,8 @@ impl Sending {
             looking,
             tls,
             watches: Arc::new(Mutex::new(HashMap::new())),
+            slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            lanes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -895,33 +1043,28 @@ impl Sending {
             let g = l.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.selected(&peer_key)
         };
-        let Some(SelectedPeer { key: peer_key, endpoint: peer, certificate }) = selected else {
+        let Some(SelectedPeer { key: peer_key, endpoint: peer, certificate, route }) = selected else {
             fail("gone", None);
             return;
         };
-        let (valid_urls, files): (Option<Vec<String>>, Vec<OutgoingFile>) = match urls {
-            Some(u) if !u.is_empty() => match sender::outgoing_urls(&u) {
-                Ok(v) => (Some(v), Vec::new()),
-                Err((k, msg)) => {
-                    fail(k, Some(&msg));
-                    return;
-                }
-            },
-            _ => match sender::outgoing(&paths) {
-                Ok(f) => (None, f),
-                Err((k, msg)) => {
-                    fail(k, Some(&msg));
-                    return;
-                }
-            },
+        // A per-certificate FIFO follows a receiver across address changes.
+        // Never let a second job for that receiver occupy a global slot.
+        let lane = {
+            let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            lanes.retain(|_, v| v.strong_count() > 0);
+            let weak = lanes.entry(certificate.as_ref().to_vec()).or_default();
+            weak.upgrade().unwrap_or_else(|| {
+                let lane = Arc::new(tokio::sync::Semaphore::new(1));
+                *weak = Arc::downgrade(&lane);
+                lane
+            })
         };
-        let total = sender::payload_bytes(&files);
         let upload_state = self.looking.lock().await.inner.clone();
         let pk_cb = peer_key.clone();
         let watch = SendWatch::new(
             self.events.clone(),
             key.clone(),
-            total,
+            0,
             certificate,
             Box::new(move || {
                 let now = Instant::now();
@@ -932,15 +1075,59 @@ impl Sending {
                 *held = (*held).max(until);
             }),
         );
-        self.watches.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), watch.clone());
+        let _ = watch.route.set(route);
+        {
+            let mut jobs = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            if jobs.contains_key(&key) { return; }
+            if jobs.len() >= 32 {
+                drop(jobs);
+                fail("busy", Some("outgoing queue full"));
+                return;
+            }
+            jobs.insert(key.clone(), watch.clone());
+        }
+        let slots = self.slots.clone();
 
         let looking = self.looking.clone();
         let settings = self.settings.clone();
         let tls = self.tls.clone();
         let watches = self.watches.clone();
         tokio::spawn(async move {
-            run_send(watch, peer_key, peer, files, valid_urls, file_icon, scope, looking, settings, tls, watches)
-                .await;
+            let prepare = async {
+                let local = lane.acquire_owned().await.expect("lane is never closed");
+                let global = slots.acquire_owned().await.expect("scheduler is never closed");
+                let memory = crate::control::memory().acquire_many(8).await.expect("permanent buffer budget");
+                watch.stage(crate::control::Phase::Preflight);
+                let result = tokio::task::spawn_blocking(move || {
+                    match urls {
+                        Some(u) if !u.is_empty() => sender::outgoing_urls(&u).map(|v| (Some(v), Vec::new())),
+                        _ => sender::outgoing(&paths).map(|f| (None, f)),
+                    }
+                }).await.unwrap_or_else(|e| Err(("unreadable", e.to_string())));
+                result.map(|(urls, files)| (local, global, memory, urls, files))
+            };
+            let ready = tokio::select! {
+                biased;
+                _ = watch.abort.notified() => Err(("cancelled", String::new())),
+                result = prepare => result,
+            };
+            let (_local, _global, _memory, valid_urls, files) = match ready {
+                Ok(job) => job,
+                Err((why, detail)) => {
+                    if why == "cancelled" { watch.state("cancelled", None, None, None); }
+                    else { watch.state("failed", None, Some(why), Some(&detail)); }
+                    watches.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                    return;
+                }
+            };
+            watch.total.store(sender::payload_bytes(&files), Ordering::Release);
+            let current = {
+                let l = looking.lock().await;
+                let mut g = l.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.transfers.insert(key.clone(), Arc::downgrade(&watch));
+                g.endpoint(&watch.receiver).unwrap_or(peer)
+            };
+            run_send(watch, peer_key, current, files, valid_urls, file_icon, scope, looking, settings, tls, watches).await;
         });
     }
 
@@ -966,6 +1153,7 @@ async fn run_send(
     watches: Arc<Mutex<HashMap<String, Arc<SendWatch>>>>,
 ) {
     looking.lock().await.keep_alive(&peer_key, Duration::from_secs(15));
+    watch.stage(crate::control::Phase::Connect);
     watch.state("asking", None, None, None);
     let mut sent_ok = false;
 
@@ -1009,7 +1197,7 @@ async fn run_send(
             };
             log::info!("local AWDL address rotated during connect; retrying ({rotation_retries}/3, pulsed={pulsed})");
             watch.reached.store(false, Ordering::Release);
-            tokio::time::sleep(if pulsed { REPULSE_PROBE_WAIT } else { ROTATION_RETRY }).await;
+            wait_or_cancel(&watch, if pulsed { REPULSE_PROBE_WAIT } else { ROTATION_RETRY }).await;
             if watch.cancelled.load(Ordering::Acquire) {
                 watch.state("cancelled", None, None, None);
                 break;
@@ -1022,12 +1210,16 @@ async fn run_send(
 
         match res {
             Ok(outcome) => {
-                let done = (outcome == Outcome::Sent).then_some(watch.total);
+                let done = (outcome == Outcome::Sent).then_some(watch.total());
                 watch.state(outcome.as_str(), done, None, None);
                 sent_ok = outcome == Outcome::Sent;
                 if sent_ok {
                     looking.lock().await.repulse_beacon(Some("post_send"));
                 }
+                break;
+            }
+            Err(DeliverError::Unconfirmed(detail)) => {
+                watch.state("failed", Some(watch.total()), Some("unconfirmed"), Some(&detail));
                 break;
             }
             Err(DeliverError::ReceiverChanged) => {
@@ -1058,7 +1250,7 @@ async fn run_send(
                         l.keep_alive(&peer_key, Duration::from_secs(6));
                     }
                     watch.reached.store(false, Ordering::Release);
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    wait_or_cancel(&watch, Duration::from_millis(1500)).await;
                     if watch.cancelled.load(Ordering::Acquire) {
                         watch.state("cancelled", None, None, None);
                         break;
@@ -1074,7 +1266,7 @@ async fn run_send(
                         l.repulse_beacon(Some("send_refused"));
                         l.keep_alive(&peer_key, Duration::from_secs(6));
                     }
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    wait_or_cancel(&watch, Duration::from_millis(1500)).await;
                     if watch.cancelled.load(Ordering::Acquire) {
                         watch.state("cancelled", None, None, None);
                         break;
@@ -1090,7 +1282,14 @@ async fn run_send(
                         let l = looking.lock().await;
                         (l.inner.clone(), l.wanted.clone())
                     };
-                    if let Some(fresh) = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION).await {
+                    let alternate = tokio::select! {
+                        _ = watch.abort.notified() => {
+                            watch.state("cancelled", None, None, None);
+                            break;
+                        }
+                        r = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION) => r,
+                    };
+                    if let Some(fresh) = alternate {
                         if fresh != target {
                             log::info!("receiver came back on port {}; sending again", fresh.1);
                             target = fresh;
@@ -1113,7 +1312,14 @@ async fn run_send(
                         let l = looking.lock().await;
                         (l.inner.clone(), l.wanted.clone())
                     };
-                    if let Some(fresh) = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION).await {
+                    let alternate = tokio::select! {
+                        _ = watch.abort.notified() => {
+                            watch.state("cancelled", None, None, None);
+                            break;
+                        }
+                        r = wait_for_peer(&inner, &wanted, &watch.receiver, target, FOLLOW_DURATION) => r,
+                    };
+                    if let Some(fresh) = alternate {
                         if fresh != target {
                             log::info!("receiver came back on port {}; sending again", fresh.1);
                             target = fresh;
@@ -1138,6 +1344,13 @@ async fn run_send(
     }
 
     finish_send(&watch.key, &peer_key, sent_ok, &looking, &watches).await;
+}
+
+async fn wait_or_cancel(watch: &SendWatch, delay: Duration) {
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => (),
+        _ = watch.abort.notified() => (),
+    }
 }
 
 async fn wait_for_peer(
@@ -1171,6 +1384,7 @@ async fn finish_send(
 ) {
     {
         let l = looking.lock().await;
+        l.inner.lock().unwrap_or_else(|e| e.into_inner()).transfers.remove(key);
         if sent_ok {
             l.keep_alive(peer_key, POST_SEND_HOLD);
         } else {
@@ -1195,12 +1409,27 @@ mod tests {
         assert!(!g.uploading(now + Duration::from_millis(750)));
     }
 
+    #[test]
+    fn upload_gate_outlives_progress_but_not_the_owner() {
+        let mut g = Inner::new();
+        let now = Instant::now();
+        let w = SendWatch::new(Events::stdout(), "a".into(), 99, CertificateDer::from(vec![1]), Box::new(|| {}));
+        g.transfers.insert("a".into(), Arc::downgrade(&w));
+        assert_eq!(g.probe_budget(now, false), 2);
+        assert_eq!(g.probe_budget(now, true), 0);
+        w.accepted();
+        assert_eq!(g.probe_budget(now + Duration::from_secs(12), false), 0);
+        drop(w);
+        assert!(!g.uploading(now + Duration::from_secs(13)));
+    }
+
     fn peer() -> Peer {
         Peer {
             address: Ipv6Addr::LOCALHOST,
             port: 8770,
             name: None,
             model: None,
+            route: sender::Route::default(),
             target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
             heard: Instant::now(),
             superseded: false,
@@ -1216,6 +1445,7 @@ mod tests {
         sender::ReceiverIdentity {
             name: "Phone".into(),
             model: None,
+            route: sender::Route::default(),
             certificate: CertificateDer::from(vec![byte]),
         }
     }
@@ -1310,6 +1540,24 @@ mod tests {
         assert_eq!(p.fail_count, 0);
     }
 
+    #[tokio::test]
+    async fn cancelled_search_cleanup_can_run_twice_without_leaking_wake_state() {
+        let inner = Arc::new(Mutex::new(Inner::new()));
+        {
+            let mut g = inner.lock().unwrap();
+            g.expect_answer(Instant::now());
+            g.beacon_held = true;
+            g.wake_after_loss = true;
+            g.post_send_repulse_at = Some(Instant::now());
+        }
+        release_search_beacon(&inner).await;
+        release_search_beacon(&inner).await;
+        let g = inner.lock().unwrap();
+        assert!(!g.beacon_held && !g.wake_after_loss);
+        assert!(g.wake_check_at.is_none() && g.post_send_repulse_at.is_none());
+        assert_eq!(g.wake_retries, 0);
+    }
+
     #[test]
     fn repulse_and_rotation_wake_unnamed_peers() {
         let inner = Arc::new(Mutex::new(Inner::new()));
@@ -1323,6 +1571,52 @@ mod tests {
         forget_failures(&inner);
         assert_eq!(inner.lock().unwrap_or_else(|e| e.into_inner()).peers["a"].fail_count, 0);
         assert_eq!(inner.lock().unwrap_or_else(|e| e.into_inner()).peers["b"].fail_count, 3);
+    }
+
+    #[test]
+    fn a_newly_resolved_phone_cancels_the_named_only_retry() {
+        for (model, retry) in [(Some("iPhone16,1"), false), (None, false), (Some("MacBookPro18,1"), true)] {
+            let t = Instant::now();
+            let mut i = Inner::new();
+            i.expect_answer(t);
+            i.peers.insert("new".into(), peer());
+            let mut receiver = identity(1);
+            receiver.model = model.map(str::to_owned);
+            i.publish("new", receiver, &Events::stdout());
+            assert!(!i.wake_unanswered(t + WAKE_ANSWER_WAIT));
+            assert_eq!(i.wake_unanswered(t + BEACON_REPULSE_COOLDOWN), retry);
+        }
+    }
+
+    #[test]
+    fn a_persistent_mac_does_not_suppress_a_sleeping_phone() {
+        let mut i = Inner::new();
+        let t = Instant::now();
+        let mut mac = peer();
+        mac.name = Some("Mac".into());
+        i.peers.insert("mac".into(), mac);
+        i.expect_answer(t);
+        assert!(!i.wake_unanswered(t + WAKE_ANSWER_WAIT));
+        assert!(i.wake_unanswered(t + BEACON_REPULSE_COOLDOWN));
+        assert!(!i.wake_unanswered(t + Duration::from_secs(40)));
+
+        let later = t + Duration::from_secs(90);
+        i.peers.insert("phone".into(), peer());
+        i.peer_change(later, false);
+        assert!(i.wake_unanswered(later + BEACON_REPULSE_COOLDOWN));
+        i.last_repulse = Some(later + BEACON_REPULSE_COOLDOWN);
+        i.peers.remove("phone");
+        i.peer_change(later + Duration::from_secs(20), true);
+        let due = later + BEACON_REPULSE_COOLDOWN + PEER_CHANGE_COOLDOWN;
+        assert!(!i.wake_unanswered(due - Duration::from_secs(1)));
+        assert!(i.wake_unanswered(due));
+        assert!(!i.wake_unanswered(due + Duration::from_secs(300)));
+
+        // Resolving the new address during the grace period cancels the pulse.
+        i.peers.insert("phone".into(), peer());
+        i.peer_change(due, false);
+        i.peers.get_mut("phone").unwrap().name = Some("iPhone".into());
+        assert!(!i.wake_unanswered(due + BEACON_REPULSE_COOLDOWN));
     }
 
     #[test]
@@ -1358,6 +1652,7 @@ mod tests {
             port: 1,
             name: None,
             model: None,
+            route: sender::Route::default(),
             target_id: format!("airdrop:{}", uuid::Uuid::new_v4()),
             heard: Instant::now(),
             superseded: false,

@@ -53,6 +53,11 @@ struct Desktop {
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    pub links: nekodrop_core::linked_devices::Book,
+    pub links_invalid: bool,
+    pub link_notice: String,
+    pub ignored_links: Vec<String>,
+    pub raw_peers: Vec<Value>,
     pub apps: crate::apps::Registry,
     pub race: Value,
     pub mcp: mcp::Status,
@@ -181,6 +186,9 @@ impl Desktop {
     }
 }
 pub enum Action {
+    IgnoreLink(String),
+    Links(nekodrop_core::linked_devices::Book),
+    LinkedBatch(Vec<Value>),
     App(usize,u64,String,Value),
     Race(Value),
     Mcp(bool, bool),
@@ -253,7 +261,60 @@ impl Live {
         (Self { tx, data }, handle)
     }
 }
+// Count accepted commands, not completed transfers. Never replay earlier commands.
+fn dispatch_linked(
+    commands: &[Value],
+    mut send: impl FnMut(&Value) -> Reply,
+) -> Result<(), (usize, String)> {
+    for (i, args) in commands.iter().enumerate() {
+        send(args).map_err(|error| (i, error))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn linked_batch_stops_at_first_failure() {
+    let mut attempted = Vec::new();
+    let result = dispatch_linked(&[json!(1), json!(2), json!(3)], |cmd| {
+        attempted.push(cmd.clone());
+        if cmd == &json!(2) { Err("offline".into()) } else { Ok(Value::Null) }
+    });
+    assert_eq!(attempted, vec![json!(1), json!(2)]);
+    assert_eq!(result, Err((1, "offline".into())));
+}
+
+#[test]
+fn linked_settings_reload_invalidates_old_edits_and_recovers() {
+    let mut s = Snapshot::default();
+    let mut book = nekodrop_core::linked_devices::Book::default();
+    book.mute_suggestions = true;
+    s.reload_links(&book.save());
+    let revision = s.links.revision;
+    assert!(s.links.mute_suggestions);
+    s.reload_links(&json!({"version":2}));
+    assert!(s.links_invalid && !s.link_notice.is_empty());
+    assert_ne!(s.links.revision, revision);
+    s.reload_links(&Value::Null);
+    assert!(!s.links_invalid && s.link_notice.is_empty());
+}
+
 impl Snapshot {
+    fn reload_links(&mut self, value: &Value) {
+        let parsed = nekodrop_core::linked_devices::Book::load(value);
+        self.links_invalid = parsed.is_none();
+        self.link_notice = if self.links_invalid { L::t("link.invalid") } else { String::new() };
+        let mut links = parsed.unwrap_or_default();
+        links.revision = self.links.revision.wrapping_add(1);
+        self.links = links;
+        self.ignored_links.clear();
+    }
+
+    pub(super) fn ignore_link(&mut self, generation: &str) {
+        if !generation.is_empty() && !self.ignored_links.iter().any(|v| v == generation) {
+            self.ignored_links.push(generation.to_owned());
+        }
+    }
+
     fn apply_appearance(&mut self, settings: &nekodrop_core::settings::Settings) {
         self.accent.clone_from(&settings.accent);
         self.color_mode.clone_from(&settings.color_mode);
@@ -414,6 +475,17 @@ impl TransferTrace {
                     Some("sending") => "tx",
                     Some("asking") => "asking",
                     Some("sent" | "done") => "sent",
+                    Some("failed") if protocol == "mtav1" => match d["txStage"].as_str() {
+                        Some("setup") => "tx-setup-error",
+                        Some("handoff") => "tx-handoff-error",
+                        Some("prepare") => "tx-prepare-error",
+                        Some("gatt") => "tx-gatt-error",
+                        Some("wifi-direct") => "tx-wifi-direct-error",
+                        Some("server") => "tx-server-error",
+                        Some("negotiate") => "tx-negotiate-error",
+                        Some("transfer") => "tx-transfer-error",
+                        _ => "failed",
+                    },
                     Some("failed") => "failed",
                     Some("declined") => "declined",
                     Some("cancelled") => "cancelled",
@@ -449,6 +521,17 @@ fn station_note(wifi: &Value) -> &'static str {
     } else {
         ""
     }
+}
+
+#[test]
+fn mta_send_report_uses_only_known_stages() {
+    let mut trace = TransferTrace::default();
+    for (stage, expected) in [("gatt","tx-gatt-error"), ("wifi-direct","tx-wifi-direct-error"), ("private","failed")] {
+        trace.record(&json!({"event":"protocol.event", "protocol":"mtav1",
+            "data":{"event":"send","state":"failed","reason":"private","txStage":stage}}));
+        assert_eq!(trace.entries.back().unwrap().2, expected);
+    }
+    assert!(!trace.report().contains("private"));
 }
 
 #[test]
@@ -822,12 +905,15 @@ async fn run(
         reduced_motion: !crate::motion::enabled(),
         ..Snapshot::default()
     };
+    s.reload_links(&settings.linked_devices);
     s.sync_modules(&modules, settings.finder_look);
     // The public service event is sanitized for plugins. Only the local UI
     // may subscribe to the private SSID, scan and saved-network snapshots.
     let mut station = d.core.service_link().map(|l| l.subscribe_state());
     if let Some(rx) = &mut station {
         s.wifi = rx.borrow_and_update().clone().unwrap_or_default();
+    } else if d.core.lan_only() {
+        s.wifi = json!({"lanOnly":true,"radio":"lan_only","mode":"off","effectiveMode":"off"});
     }
     #[cfg(test)]
     let fixture = std::env::var_os("NEKODROP_TEST_ROOT")
@@ -1190,7 +1276,40 @@ async fn run(
                             }
                         }
                     }
-                    Action::Dismiss => { s.error.clear(); }
+                    Action::Dismiss => { s.error.clear(); s.link_notice.clear(); }
+                    Action::LinkedBatch(commands)=>{
+                        dispatch=None;
+                        tr.cancel_defaults();
+                        let peers=tr.devices(&settings);
+                        if !crate::linked::check_batch(&s.links,&peers,&commands) ||
+                            commands.iter().any(|args|s.race["dir"]==0 && race.matches_staged(&d,&s,args)
+                                && !tr.race_recipient(&args["deviceIds"],s.race["protocol"].as_str().unwrap_or(""))){
+                            s.error=L::t("link.changed");
+                        }else{
+                            let result = dispatch_linked(&commands, |args| tr.command(&d, "send_to_devices", args));
+                            s.link_notice.clear();
+                            if !matches!(&result, Err((0, _))) {
+                                let mut staged = d.staged.lock().unwrap();
+                                if commands[0]["files"] == json!(&*staged) { staged.clear() }
+                            }
+                            if let Err((accepted, error)) = result {
+                                if accepted == 0 {
+                                    s.error = error;
+                                } else {
+                                    let names = commands[..accepted].iter().filter_map(|args| {
+                                        let p = peers.iter().find(|p| p["id"] == args["deviceIds"][0])?;
+                                        Some(s.links.owner(p).map(|g| g.name.as_str())
+                                            .unwrap_or_else(|| p["name"].as_str().unwrap_or_default()))
+                                    }).collect::<Vec<_>>().join(&L::t("what.join"));
+                                    s.link_notice = L::f("link.partial", &[&names, &error]);
+                                }
+                            }
+                        }
+                    }
+                    Action::Transfer("send_to_devices",args) if args.get("linkGuard").is_some()
+                        && args["linkGuard"]["revision"]!=s.links.revision=>{
+                        s.error=L::t("link.changed");
+                    }
                     Action::Transfer("send_to_devices",args) if s.race["dir"]==0
                         && race.matches_staged(&d,&s,&args)
                         && !tr.race_recipient(&args["deviceIds"],s.race["protocol"].as_str().unwrap_or(""))=>{
@@ -1327,12 +1446,42 @@ async fn run(
                         if v["do"] == "mode" {
                             println!("QA service dispatch {v}")
                         }
-                        if !d
+                        if d.core.lan_only() {
+                            s.error = L::t("lan.noAir");
+                        } else if !d
                             .core
                             .service_link()
                             .is_some_and(|l| l.is_connected() && l.try_send_command(v))
                         {
                             s.error = L::t("status.noService")
+                        }
+                    }
+                    Action::IgnoreLink(generation) => s.ignore_link(&generation),
+                    Action::Links(mut book) => {
+                        if s.links_invalid {
+                            s.error = L::t("link.invalid");
+                        } else if book.revision != s.links.revision || !book.valid() {
+                            s.error = L::t("link.changed");
+                        } else {
+                            let next = book.save();
+                            match d.core.update_linked_devices(&settings.linked_devices, &next) {
+                                Ok(()) => {
+                                    dispatch = None;
+                                    tr.cancel_defaults();
+                                    // Our own settings.changed must preserve live session IDs.
+                                    settings.linked_devices = next;
+                                    book.revision = book.revision.wrapping_add(1);
+                                    s.links = book;
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                    dispatch = None;
+                                    tr.cancel_defaults();
+                                    settings.linked_devices = d.core.settings().map_err(err)?.linked_devices;
+                                    s.reload_links(&settings.linked_devices);
+                                    s.error = L::t(if s.links_invalid { "link.invalid" } else { "link.changed" });
+                                }
+                                Err(e) => s.error = e.to_string(),
+                            }
                         }
                     }
                     Action::Settings(patch) => match d.core.update_settings(&patch) {
@@ -1459,7 +1608,13 @@ async fn run(
                         let was_listening = settings.discoverable;
                         let prev_language=settings.language.clone();
                         let was_xiaomi = settings.xiaomi_share_on;
-                        settings = d.core.settings().map_err(err)?;
+                        let updated = d.core.settings().map_err(err)?;
+                        if updated.linked_devices != settings.linked_devices {
+                            dispatch = None;
+                            tr.cancel_defaults();
+                            s.reload_links(&updated.linked_devices);
+                        }
+                        settings = updated;
                         if !settings.xiaomi_share_on {
                             if let Some(task) = repair.take() { task.abort(); }
                         } else if !was_xiaomi {
@@ -1648,6 +1803,7 @@ async fn run(
                         s.race["protocols"]=enabled;
                     }
                     s.files = d.staged.lock().unwrap().clone();
+                    s.ignored_links.retain(|id| s.devices.iter().any(|p| p["generation"] == *id));
                     s.default_dispatch=tr.auto_status.clone();
                     s.hotkey=if settings.hotkey{settings.hotkey_keys.clone()}else{String::new()};
                     s.startup=settings.start_with_windows;

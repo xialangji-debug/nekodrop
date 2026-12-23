@@ -113,8 +113,8 @@ nekodrop 整体以 **GPL-2.0** 发布（见 [LICENSE](../LICENSE)），因为 `i
 - `awdld`：GPL-3.0 或更新，来自 winawdl/OWL，是通过管道通信的独立程序。
 - Quick Share 工作进程（`quickshare\`）：上游 quickshare-cli-py 为 MIT，是通过 stdin/stdout 通信的独立程序，默认关闭。
 - `nekodrop-huaweishare.exe`：GPL-3.0-only，基于 anDrop 的华为分享独立进程，默认关闭。
-- `gpui`（Zed Industries）：Apache-2.0，用于 `nekodrop.exe` 桌面客户端渲染。
+- [GPUI 0.2.2](GPUI.md)（Zed Industries）：Apache-2.0，用于 `nekodrop.exe` 桌面渲染。参见 [Windows 依赖清单](GPUI-dependencies.csv)及 [GPLv2 链接例外](GPUI.md#gplv2-linking-exception)。
 - iwlwifi 固件：Intel 再分发许可（`licenses\iwlwifi-firmware.txt`）。
 - Wintun 和 TAP-Windows：各按其许可。
 
-安装包会把所有许可证复制到 `licenses\`。
+安装包放入 `licenses\` 的许可文件见[打包脚本](../scripts/build-installer.ps1)。

@@ -97,6 +97,10 @@ public:
       : _bar(bar), _window(window), _hold(hold) {}
 
   bool tick(uint64_t now, uint64_t bytes) {
+    if (!_hist.empty() && (now < _hist.back().first || bytes < _hist.back().second)) {
+      _hist.clear();
+      _busy_us = 0;
+    }
     _hist.emplace_back(now, bytes);
     while (_hist.size() > 2 && now - _hist[1].first >= _hold) _hist.pop_front();
     if (count(now) >= _bar) _busy_us = now;
@@ -122,6 +126,10 @@ public:
   /* `frames`: running count of AWDL unicast data frames; `eligible`: the
    * station is up on a channel other than AWDL's. Call every ~100 ms. */
   Action tick(uint64_t now, uint64_t frames, bool eligible) {
+    if (!_hist.empty() && (now < _hist.back().first || frames < _hist.back().second)) {
+      _hist.clear();
+      _visit_until = since = 0;
+    }
     _hist.emplace_back(now, frames);
     while (_hist.size() > 2 && now - _hist[1].first >= idle_us) _hist.pop_front();
     why = Why::None;

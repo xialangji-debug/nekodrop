@@ -92,6 +92,56 @@ pub(super) fn caption_width(dx: f32, dy: f32, w: f32, n: usize, r: f32) -> f32 {
     }
     (2. * half).max(36.)
 }
+// Keep the bubble on its orbit. Slide a long caption inward within its
+// half of the radar, using exactly the same bounds for painting and guide gaps.
+pub(super) fn caption_box(dx:f32,dy:f32,w:f32,n:usize,r:f32)->(f32,f32){
+    let limit=caption_width(dx,dy,w,n,r);
+    if n<=2 && w>=320. {
+        let width=if n==1 {170.} else {(w*0.5-16.).min(170.)};
+        let edge=(w-width)*0.5-8.;
+        return (dx.clamp(-edge,edge),width);
+    }
+    (dx,limit)
+}
+
+pub(super) fn compact_routes(count:&str,labels:&[serde_json::Value],fits:impl Fn(&str)->bool)->String{
+    let mut shown=String::new();
+    let mut best=count.to_owned();
+    for (i,label) in labels.iter().enumerate(){
+        if i>0 {shown.push_str(" · ");}
+        shown.push_str(label.as_str().unwrap_or_default());
+        let left=labels.len()-i-1;
+        let suffix=if left>0 {format!(" +{left}")}else{String::new()};
+        let full=format!("{count} · {shown}{suffix}");
+        let short=format!("{shown}{suffix}");
+        if fits(&full){best=full}
+        else if fits(&short){best=short}
+        else {break}
+    }
+    best
+}
+
+pub(super) fn radar_status(p:&serde_json::Value,width:f32,cx:&App)->String{
+    if let Some(routes)=p["routeLabels"].as_array().filter(|_|nearby::field(p,"status").is_empty() && p["ask"].is_null() && p["confirmCancel"]!=true){
+        return compact_routes(nearby::field(p,"onlineCount"),routes,|text|
+            pages::measure_text(cx,text,11.5,FontWeight::NORMAL)+9.<=width);
+    }
+    nearby::peer_status(p).into_owned()
+}
+
+#[::core::prelude::v1::test]
+fn linked_caption_fits_both_edges_without_partial_protocols(){
+    let routes=serde_json::json!(["AirDrop","LocalSend"]);
+    let labels=routes.as_array().unwrap();
+    for dx in [-154.,154.]{
+        let (x,width)=caption_box(dx,45.,406.,2,160.);
+        assert!(x.abs()+width/2.<=195.);
+        assert!(x.abs()-width/2.>=7.);
+        assert_eq!(compact_routes("2/2",labels,|s|s.chars().count() as f32*6.<=width),"2/2 · AirDrop · LocalSend");
+    }
+    assert_eq!(compact_routes("2/2",labels,|s|s.len()<=11),"AirDrop +1");
+    assert_eq!(compact_routes("2/2",labels,|s|s.len()<=5),"2/2");
+}
 fn guide(x:f32,y:f32,r:f32,thickness:f32,color:u32,labels:&[Caption])->Div {
     let blocked=labels.to_vec();
     at(x-r,y-r,2.*r,2.*r).child(canvas(|_,_,_|(),move |bounds,_,win,_|{
@@ -122,8 +172,7 @@ impl Ui {
         for (i,p) in self.state.devices.iter().enumerate(){
             let id=nearby::field(p,"id");
             let (dx,dy)=self.tracks.get(id).map_or_else(||node(i,n,r),|t|t.position(r,self.still));
-            let x=dx;
-            let limit=caption_width(x,dy,width,n,r);
+            let (x,limit)=caption_box(dx,dy,width,n,r);
             let mut reserve=|label:&str,size,weight,max:f32,y|{
                 if label.is_empty(){return;}
                 let half=pages::measure_text(cx,label,size,weight).min(max)*0.5+5.;
@@ -131,7 +180,7 @@ impl Ui {
             };
             reserve(nearby::field(p,"name"),12.5,FontWeight::MEDIUM,limit.min(124.),38.);
             if nearby::field(&p["ask"],"id").is_empty() || p["ask"]["receiving"]==true {
-                reserve(&nearby::peer_status(p),11.5,FontWeight::NORMAL,limit,56.);
+                reserve(&radar_status(p,limit,cx),11.5,FontWeight::NORMAL,limit,56.);
             }
         }
         labels
@@ -694,6 +743,9 @@ impl Ui {
             return None;
         }
         let wifi = &self.state.wifi;
+        if wifi["lanOnly"] == true {
+            return Some((L::t("lan.noAir"), L::t("lan.hint"), SUB));
+        }
         let radio = wifi["radio"].as_str();
         if self.channels_closed() {
             return Some((L::t("status.off"), L::t("radar.offHint"), SUB));
@@ -762,6 +814,10 @@ impl Ui {
     // Ctrl+V stages the clipboard like 粘贴.
     fn radar_keys(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
+        if self.links_ui.open(){
+            if key=="escape"{self.links_ui.close();cx.stop_propagation();cx.notify()}
+            return;
+        }
         if key == "v" && e.keystroke.modifiers.control {
             self.paste()
         } else if key == "escape" {
@@ -1127,6 +1183,9 @@ impl Ui {
                     else if waiting{L::f("def.waiting",&[&count,&sec,&names("pendingNames")])}
                     else if a["phase"]=="timeout"{L::f("def.timeout",&[&names("pendingNames")])}
                     else{names("reasons")};
+                let message = if (waiting || a["phase"] == "timeout") && !names("reasons").is_empty() {
+                    format!("{} · {}", names("reasons"), message)
+                } else { message };
                 root=root.child(panel(16.,top+8.,408.,46.,8.,TINT))
                     .child(icon(34.,top+31.,if waiting{"\u{e735}"}else{"\u{e7ba}"},13.,TEAL))
                     .child(at(48.,top+15.,282.,32.).overflow_hidden().text_size(px(11.)).line_height(px(16.)).text_color(rgb(INK)).child(message))

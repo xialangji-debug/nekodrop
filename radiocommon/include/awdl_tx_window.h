@@ -7,9 +7,11 @@
  * around them is replaced by plain structs.
  */
 #pragma once
+#include "airtime.h"
 #include "awdl_policy.h"
 #include <chrono>
 #include <map>
+#include <array>
 
 namespace awdl {
 
@@ -94,10 +96,9 @@ struct PeerTxWindow {
   }
 
   bool is_dozing(Clock::time_point now, unsigned channel) const {
-    const unsigned present = present_entries(channel);
-    if (present == 0 || present > kPeerDozeMaxEntries) return false;
-    return last_data_rx == Clock::time_point{} || now < last_data_rx ||
-           now - last_data_rx > std::chrono::milliseconds(100);
+    const uint64_t idle = last_data_rx == Clock::time_point{} || now < last_data_rx
+        ? UINT64_MAX : static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now - last_data_rx).count());
+    return nd_asleep(present_entries(channel), idle);
   }
 
   void inherit_sync(const SyncAnchor &anchor) {
@@ -159,16 +160,7 @@ struct PeerTxWindow {
   unsigned recommended_inflight(Clock::time_point now, unsigned channel, unsigned max_slots = 32) const {
     if (!valid(now) || !has_channel(channel)) return max_slots;
     const auto rem = remaining_open(now, channel, false);
-    if (rem <= std::chrono::microseconds(0)) return 0;
-    if (rem >= std::chrono::milliseconds(18)) return max_slots;
-    if (max_slots > 64u) {
-      if (rem >= std::chrono::milliseconds(10)) return 48u;
-      if (rem >= std::chrono::milliseconds(5)) return 16u;
-      return 4u;
-    }
-    if (rem >= std::chrono::milliseconds(10)) return max_slots < 16u ? max_slots : 16u;
-    if (rem >= std::chrono::milliseconds(5)) return max_slots < 6u ? max_slots : 6u;
-    return max_slots < 2u ? max_slots : 2u;
+    return nd_air_budget(rem.count() > 0 ? static_cast<uint64_t>(rem.count()) : 0, max_slots);
   }
 
   bool note_frame(const uint8_t *frame, size_t length, Clock::time_point now) {
@@ -246,6 +238,7 @@ struct TcpSegment {
   uint32_t payload_bytes = 0;
   uint32_t sequence = 0;
   uint32_t acknowledgment = 0;
+  std::array<uint8_t, 16> src_ip{}, dst_ip{};
 };
 
 inline bool tcp_seq_leq(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b) <= 0; }
@@ -299,6 +292,8 @@ inline bool parse_awdl_tcp(const uint8_t *frame, size_t length, TcpSegment &out)
   if (tcp_header < 20u || tcp_header > tcp_length || tcp_length > length - header - 56u) return false;
   out = TcpSegment{be16(tcp), be16(tcp + 2), tcp[13], tcp_length - tcp_header,
                    be32(tcp + 4), be32(tcp + 8)};
+  std::memcpy(out.src_ip.data(), ip + 8, 16);
+  std::memcpy(out.dst_ip.data(), ip + 24, 16);
   return true;
 }
 
@@ -316,7 +311,7 @@ public:
   bool note_peer_rx(const uint8_t *frame, size_t len) {
     TcpSegment rx;
     if (!parse_awdl_tcp(frame, len, rx)) return false;
-    const uint32_t key = flow_key(rx.destination, rx.source);
+    const Key key{rx.src_ip, flow_key(rx.destination, rx.source)};
     if (rx.flags & 0x04u) {
       _acked.erase(key);
       return false;
@@ -324,6 +319,7 @@ public:
     if (!(rx.flags & 0x10u)) return false;
     auto it = _acked.find(key);
     if (it == _acked.end() || (rx.flags & 0x02u) != 0) {
+      if (it == _acked.end() && _acked.size() >= 256) _acked.erase(_acked.begin());
       _acked[key] = rx.acknowledgment;
       return true;
     }
@@ -335,7 +331,7 @@ public:
   }
 
   void note_local_tx(const TcpSegment &tx) {
-    const uint32_t key = flow_key(tx.source, tx.destination);
+    const Key key{tx.dst_ip, flow_key(tx.source, tx.destination)};
     if ((tx.flags & 0x04u) != 0 || ((tx.flags & 0x02u) != 0 && (tx.flags & 0x10u) == 0))
       _acked.erase(key);
   }
@@ -343,16 +339,13 @@ public:
   bool is_outbound_acked(const uint8_t *frame, size_t len) const {
     TcpSegment tx;
     if (!parse_awdl_tcp(frame, len, tx)) return false;
-    if (tx.payload_bytes == 0 || (tx.flags & 0x07u) != 0) return false;
-    const auto it = _acked.find(flow_key(tx.source, tx.destination));
-    if (it == _acked.end()) return false;
-    const uint32_t seq_end = tx.sequence + tx.payload_bytes;
-    const uint32_t ahead = it->second - seq_end;
-    return tcp_seq_leq(seq_end, it->second) && ahead < (64u << 20);
+    const auto it = _acked.find(Key{tx.dst_ip, flow_key(tx.source, tx.destination)});
+    return it != _acked.end() && nd_acked(tx.sequence, tx.payload_bytes, tx.flags, it->second);
   }
 
 private:
-  std::map<uint32_t, uint32_t> _acked;
+  using Key = std::pair<std::array<uint8_t, 16>, uint32_t>;
+  std::map<Key, uint32_t> _acked;
 };
 
 /* MT7925 Connac3 freezes a peer's AC queue when it receives an 802.11 frame

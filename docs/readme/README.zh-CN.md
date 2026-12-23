@@ -197,6 +197,7 @@
 | **Realtek** | `devourer` | RTL8832CU / RTL8852CU · USB<br><sub>2357:0150</sub> | 按需 · USB | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>TP-Link，200 MB 双向实测。 [#531](https://github.com/zheznanohana/nekodrop/issues/531)</sub> |
 | **Realtek** | `devourer` | RTL8821CU · USB<br><sub>0BDA:C820 · MI_02</sub> | 按需 · USB | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。 [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599)</sub> |
 | **Realtek** | `devourer` | RTL8811CU · USB<br><sub>0BDA:C811</sub> | 按需 · USB | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](https://github.com/zheznanohana/nekodrop/issues/614)</sub> |
+| **Intel** | `iwmradio` | AC 9560 · Jefferson Peak<br><sub>8086:A370</sub> | 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>实验性按需，社区有双向记录，仅 A370。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659)</sub> |
 
 **[网卡等级与实测依据 ↗](https://nekodrop.studiozhe.com/cards/?lang=zh-CN)** · 已适配 / 适配中 / 暂未适配 · 2026-12-22
 
@@ -312,7 +313,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 
 ## 许可
 
-**GPL-2.0**（[LICENSE](../../LICENSE)）；打包的第三方组件保留各自的许可证（[详情](../CREDITS.zh-CN.md#许可)）。
+**GPL-2.0**（[LICENSE](../../LICENSE)）。桌面端适用 [GPUI 链接例外](../GPUI.md#gplv2-linking-exception)，[第三方组件](../CREDITS.zh-CN.md#许可)保留各自的许可证。
 
 ### 免责声明
 

@@ -72,6 +72,10 @@ impl Radio {
         *self.wake_policy.write().unwrap_or_else(|e| e.into_inner()) = next;
     }
     pub fn start(&self, app: &AppHandle, d: &Desktop, s: &Settings) {
+        if d.core.lan_only() {
+            self.configure(app, d, s);
+            return;
+        }
         self.refresh_wake_policy(&d.core, s);
         let h = app.clone();
         let policy = self.wake_policy.clone();

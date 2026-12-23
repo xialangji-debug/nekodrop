@@ -230,7 +230,7 @@ fn cmd_verify_manifests(root: &Path) -> ExitCode {
     let mut errors = 0usize;
     let mut radio_ok = 0usize;
     let mut manifest_pci_ids: BTreeSet<(String, String)> = BTreeSet::new();
-    for dir in ["iwxradio", "mtradio", "mtkradio", "rtw89radio"] {
+    for dir in ["iwxradio", "iwmradio", "mtradio", "mtkradio", "rtw89radio"] {
         let p = root.join(dir).join("radio.json");
         match std::fs::read_to_string(&p)
             .map_err(|e| e.to_string())
@@ -582,7 +582,7 @@ fn cmd_export_locale_source(path: &Path) -> std::process::ExitCode {
 
 fn cmd_selftest() -> std::process::ExitCode {
     nekodrop_transfer::time::register_exif_time_reader(nekodrop_media::exif::read_shooting_time);
-    if nekodrop_core::APP_VERSION != "3.6.2" {
+    if nekodrop_core::APP_VERSION != "3.6.3" {
         eprintln!("nekodrop-cli selftest failed: APP_VERSION");
         return std::process::ExitCode::FAILURE;
     }

@@ -38,7 +38,8 @@
   ],
   [
     "PCI\\VEN_8086&DEV_A370",
-    "L5"
+    "listed",
+    "Wireless-AC 9560 (9000, experimental)"
   ],
   [
     "USB\\VID_A69C&PID_8D81&REV_0100&MI_02",

@@ -189,6 +189,7 @@ impl SupervisorInner {
             bssid: ap.bssid,
             channel: ap.channel,
             security,
+            windows_gcmp256: false,
             passphrase: pass,
             psk_hex: psk,
             open,

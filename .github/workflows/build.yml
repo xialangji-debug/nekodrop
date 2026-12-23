@@ -34,6 +34,7 @@ on:
       - 'iwxradio/src/**'
       - 'iwxradio/tests/**'
       - 'iwxradio/radio.json'
+      - 'iwmradio/**'
       - 'rtw89radio/**'
       - 'scripts/**'
   workflow_call:
@@ -311,9 +312,6 @@ jobs:
     if: github.event_name == 'pull_request' || inputs.rtw8922_sta
     runs-on: windows-2025
     steps:
-      - name: Exclude workspace from Windows Defender
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
       - uses: actions/checkout@v4
       - name: Fetch RTL8922AE firmware
         shell: pwsh
@@ -323,6 +321,17 @@ jobs:
         run: |
           .\scripts\build-radio-rtw89.ps1
           .\scripts\build-radio-rtw89.ps1 -Rtw8922Sta
+  iwm:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Intel 9560 (9000-series) firmware
+        shell: pwsh
+        run: .\scripts\fetch-deps.ps1 -IwmOnly
+      - name: Build Intel 9560 radio and self-test
+        shell: pwsh
+        run: .\scripts\build-radio-iwm.ps1
   # RTL8832CU USB radio + WinUSB driver package. The winawdl/devourer sources
   # are fetched (not in this repo), so this job runs the full fetch-deps.ps1.
   rtl-usb:

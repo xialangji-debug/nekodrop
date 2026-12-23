@@ -160,6 +160,10 @@
       "backend": "iwxradio",
       "family": "AX201 / 9560 (Qu/QuZ)"
     },
+    "PCI:8086:A370": {
+      "backend": "iwmradio",
+      "family": "Wireless-AC 9560 (9000, experimental)"
+    },
     "PCI:8086:A840": {
       "backend": "iwxradio",
       "boards": {
@@ -193,6 +197,7 @@
   },
   "builds": {
     "devourer": "rtl",
+    "iwmradio": "iwm",
     "iwxradio": "intel",
     "mtkradio": "mtk",
     "mtradio": "mt",
@@ -233,11 +238,6 @@
       "issue": 655,
       "level": "L2",
       "next": "Compare #383 A840 GF, RF, firmware and upstream board match. No 4D40 hardware validation yet."
-    },
-    "PCI:8086:A370": {
-      "issue": 659,
-      "level": "L5",
-      "next": "Community iwmradio prototype #653; PR #659. Check the exact board and firmware before testing. Not a built-in 9560 match."
     },
     "PCI:8086:E340:03148086": {
       "backend": "iwxradio",

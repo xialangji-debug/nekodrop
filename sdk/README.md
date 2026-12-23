@@ -9,6 +9,24 @@ NekoDrop exposes two stable out-of-process plugin protocols so third-party devel
 - **.NET 8 SDK (zero WPF dependencies)**: [`plugin-dotnet/NekoDrop.PluginSdk/`](plugin-dotnet/NekoDrop.PluginSdk/)
 - **Packaging tool**: `scripts/pack-plugin.ps1 <plugin-dir> -Out build/plugins`
 
+### Optional discovery metadata
+
+Each `peer` event is a complete snapshot. Send it again when status changes.
+Use `peer_gone` to remove a peer from discovery.
+
+| Field | Meaning when provided | Missing or invalid |
+| --- | --- | --- |
+| `presence` | `online`, `offline`, or `unknown` | Unknown availability |
+| `stableScope` | SHA-256 of a durable local account or node ID, encoded as 64 hex digits | Session-only identity |
+
+Only provide a scope when the peer ID is durable and unique within it. Consumers
+must match the plugin ID, normalized scope (lowercase), and peer ID together.
+Never send credentials. These fields grant no trust, relay or auto-accept rights.
+
+The Rust SDK keeps `emit_peer` unchanged. Use
+`ctx.emit_peer_status("node-1", "Tablet", None, Some(false), Some(&scope))`
+to keep a known offline peer visible. Pass `None` for unknown availability.
+
 ### iPhone notifications (3.5.9 Preview)
 
 Declare both `bluetooth` and `ancs` with API 3 and minNekodrop 3.5.9. ANCS is off by default. The user must enable ANCS in the installed plugin permissions and confirm for that version. Bluetooth and iOS notification sharing are also required. Check `config.ancsGranted` before connecting; request the ANCS UUID explicitly in `gatt_connect.service`. Unfiltered scans never return ANCS. Revocation restarts the worker. Do not log notification contents.

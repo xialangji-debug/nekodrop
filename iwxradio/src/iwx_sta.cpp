@@ -12,6 +12,7 @@
  * binding 0. The commands follow itlwm's iwx_auth / iwx_run / iwx_set_key.
  */
 #include "iwx.h"
+#include "iwx_mld_cmd.h"
 
 #include "plat.h"
 
@@ -151,26 +152,42 @@ void IwxDevice::set_awdl_transfer_active(bool active) {
   nic_unlock();
 }
 
+int IwxDevice::mld_sta_power(uint16_t flags, uint32_t timeout, uint8_t skip_dtim) {
+  const auto send = [&](auto pm) {
+    pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
+    pm.flags = htole16(flags);
+    pm.keep_alive_seconds = htole16(25);
+    pm.rx_data_timeout = pm.tx_data_timeout = htole32(timeout);
+    pm.skip_dtim_periods = skip_dtim;
+    return send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+  };
+  if (cmd_version(IWX_LONG_GROUP, IWX_MAC_PM_POWER_TABLE) == 3)
+    return send(iwx_mac_power_cmd_v3{});
+  return send(iwx_mac_power_cmd{});
+}
+
 int IwxDevice::mld_sta_mac_cmd(uint32_t action, bool assoc) {
-  iwx_mac_config_cmd cmd{};
-  cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
-  cmd.action = htole32(action);
-  if (action == IWX_FW_CTXT_ACTION_REMOVE)
-    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD), &cmd, sizeof(cmd), false, nullptr);
-  cmd.mac_type = htole32(IWX_FW_MAC_TYPE_BSS_STA);
-  std::memcpy(cmd.local_mld_addr, _sta.addr, 6);
-  cmd.filter_flags = htole32(IWX_MAC_CFG_FILTER_ACCEPT_GRP | (assoc ? 0u : IWX_MAC_CFG_FILTER_ACCEPT_BEACON));
-  if (assoc) {
-    cmd.client.is_assoc = 1;
-    cmd.client.assoc_id = htole16(_sta_aid);
-  }
-  if (_sta.he) {
-    /* We never advertise HE ACK_EN (Linux iwl_mvm_is_nic_ack_enabled). */
-    cmd.he_support = htole16(1);
-    cmd.nic_not_ack_enabled = htole32(1);
-  }
-  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD),
-                  &cmd, sizeof(cmd), late_listener(), nullptr);
+  const auto ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD);
+  return mld_cmd::mac(ver, [&](auto cmd) {
+    cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
+    cmd.action = htole32(action);
+    if (action == IWX_FW_CTXT_ACTION_REMOVE)
+      return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD), &cmd, sizeof(cmd), false, nullptr);
+    cmd.mac_type = htole32(IWX_FW_MAC_TYPE_BSS_STA);
+    std::memcpy(cmd.local_mld_addr, _sta.addr, 6);
+    cmd.filter_flags = htole32(IWX_MAC_CFG_FILTER_ACCEPT_GRP | (assoc ? 0u : IWX_MAC_CFG_FILTER_ACCEPT_BEACON));
+    if (assoc) {
+      cmd.client.is_assoc = 1;
+      cmd.client.assoc_id = htole16(_sta_aid);
+    }
+    if (_sta.he) {
+      /* We never advertise HE ACK_EN (Linux iwl_mvm_is_nic_ack_enabled). */
+      cmd.he_support = 1;
+      cmd.nic_not_ack_enabled = htole32(1);
+    }
+    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD),
+                    &cmd, sizeof(cmd), late_listener(), nullptr);
+  });
 }
 
 int IwxDevice::mld_sta_link_add() {
@@ -264,33 +281,31 @@ int IwxDevice::mld_sta_link_remove() {
 }
 
 int IwxDevice::mld_sta_cfg_ap(bool assoc) {
-  iwx_sta_cfg_cmd_v2 cmd{};
-  cmd.sta_id = htole32(IWX_STATION_ID);
-  cmd.link_id = htole32(kStaLink);
-  std::memcpy(cmd.peer_mld_address, _sta.bssid, 6);
-  std::memcpy(cmd.peer_link_address, _sta.bssid, 6);
-  cmd.station_type = htole32(IWX_STATION_TYPE_PEER);
-  if (assoc) cmd.assoc_id = htole32(_sta_aid);
-  /* Linux iwl_mvm_mld_cfg_sta: set mfp before authorization when the firmware
-   * advertises STA_EXP_MFP_SUPPORT, or whenever PMF is enabled. */
-  if (_sta_mfp || (!assoc && _fw.has_capa(IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT)))
-    cmd.mfp = htole32(1);
-  if (assoc && (_sta.ht || _sta.vht)) {
-    cmd.mimo = htole32(_sta.mimo ? 1u : 0u);
-    cmd.tx_ampdu_max_size = htole32(3u); /* 64 KiB (exponent 3) */
-    cmd.tx_ampdu_spacing = htole32(6u);  /* 8 us (density 6) */
-  }
-  if (assoc && _sta.he) {
-    /* Linux iwl_mvm_mld_cfg_sta: packet extension, HT Control, ACK policy. */
-    if (!sta_he::packet_ext(_sta.ap_he, &cmd.pkt_ext.pkt_ext_qam_th[0][0][0], 5))
-      std::memset(&cmd.pkt_ext, 7, sizeof(cmd.pkt_ext));
-    cmd.htc_flags = htole32(sta_he::htc_flags(_sta.ap_he));
-    if (_sta.ap_he.mac[2] & sta_he::kMac2AckEn) cmd.ack_enabled = htole32(1);
-  }
-  const uint8_t ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD);
-  const size_t sz =
-      (ver != IWX_FW_CMD_VER_UNKNOWN && ver > 1) ? sizeof(iwx_sta_cfg_cmd_v2) : sizeof(iwx_sta_cfg_cmd_v1);
-  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, sz, false, nullptr);
+  const auto ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD);
+  return mld_cmd::station(ver, kStaLink, [&](auto &cmd, size_t size) {
+    cmd.sta_id = htole32(IWX_STATION_ID);
+    std::memcpy(cmd.peer_mld_address, _sta.bssid, 6);
+    std::memcpy(cmd.peer_link_address, _sta.bssid, 6);
+    cmd.station_type = htole32(IWX_STATION_TYPE_PEER);
+    if (assoc) cmd.assoc_id = htole32(_sta_aid);
+    /* Linux iwl_mvm_mld_cfg_sta: set mfp before authorization when the firmware
+     * advertises STA_EXP_MFP_SUPPORT, or whenever PMF is enabled. */
+    if (_sta_mfp || (!assoc && _fw.has_capa(IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT)))
+      cmd.mfp = htole32(1);
+    if (assoc && (_sta.ht || _sta.vht)) {
+      cmd.mimo = htole32(_sta.mimo ? 1u : 0u);
+      cmd.tx_ampdu_max_size = htole32(3u); /* 64 KiB (exponent 3) */
+      cmd.tx_ampdu_spacing = htole32(6u);  /* 8 us (density 6) */
+    }
+    if (assoc && _sta.he) {
+      /* Linux iwl_mvm_mld_cfg_sta: packet extension, HT Control, ACK policy. */
+      if (!sta_he::packet_ext(_sta.ap_he, &cmd.pkt_ext.pkt_ext_qam_th[0][0][0], 5))
+        std::memset(&cmd.pkt_ext, 7, sizeof(cmd.pkt_ext));
+      cmd.htc_flags = htole32(sta_he::htc_flags(_sta.ap_he));
+      if (_sta.ap_he.mac[2] & sta_he::kMac2AckEn) cmd.ack_enabled = htole32(1);
+    }
+    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, size, false, nullptr);
+  });
 }
 
 int IwxDevice::mld_sec_key_remove(uint32_t key_id, uint32_t key_flags) {
@@ -530,14 +545,8 @@ bool IwxDevice::sta_associated(uint16_t aid, uint8_t dtim_period) {
        * between the access point's beacons instead of dwelling on its channel,
        * which otherwise cuts AWDL bursts in Concurrent mode. Device-level power
        * save (IWX_POWER_TABLE_CMD) is also required for sta_pause() PM yield. */
-      iwx_mac_power_cmd pm{};
-      pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
-      pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
-                         IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK);
-      pm.keep_alive_seconds = htole16(25);
-      pm.rx_data_timeout = htole32(50000);
-      pm.tx_data_timeout = htole32(50000);
-      const int e = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+      const int e = mld_sta_power(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
+                                  IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK, 50000);
       iwx_device_power_cmd pw{};
       pw.flags = htole16(IWX_DEVICE_POWER_FLAGS_POWER_SAVE_ENA_MSK);
       const int e2 = send_cmd(IWX_POWER_TABLE_CMD, &pw, sizeof(pw), false, nullptr);
@@ -649,44 +658,24 @@ bool IwxDevice::sta_pause(bool pause) {
      * firmware/rejoin path (docs/BE200.md; Ma keeps its listener active).
      * Instead, mute host TX and tighten MAC Power Save timeouts to 0 during
      * active AWDL transfers, then restore on resume. */
+    const uint16_t flags = IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK | IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK;
     int err = 0;
     if (pause) {
       /* Do NOT call IWX_TXPATH_FLUSH here: LINK_CONFIG stays active on FM
        * radios, and flushing a busy MLD station queue leaks _staq.queued slots
        * until the 256-slot ring fills (queued 254 -> network deadlock). */
-      iwx_mac_power_cmd pm{};
-      pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
       const bool try_skip = !_sta_skip_dtim_unsupported;
-      pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
-                         IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK |
-                         (try_skip ? IWX_POWER_FLAGS_SKIP_OVER_DTIM_MSK : 0u));
-      pm.keep_alive_seconds = htole16(25);
-      pm.rx_data_timeout = 0;
-      pm.tx_data_timeout = 0;
-      pm.skip_dtim_periods = try_skip ? 15 : 0;
-      err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
-      if (err && try_skip) {
-        pm.skip_dtim_periods = 4;
-        err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
-      }
+      const uint16_t skip = flags | IWX_POWER_FLAGS_SKIP_OVER_DTIM_MSK;
+      err = try_skip ? mld_sta_power(skip, 0, 15) : mld_sta_power(flags, 0);
+      if (err && try_skip) err = mld_sta_power(skip, 0, 4);
       if (err && try_skip) {
         _sta_skip_dtim_unsupported = true;
         _log("station: PM yield skip-DTIM refused (" + std::to_string(err) + "), using standard PM");
-        pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
-                           IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK);
-        pm.skip_dtim_periods = 0;
-        err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+        err = mld_sta_power(flags, 0);
       }
       if (!err) _sta_paused = true;
     } else {
-      iwx_mac_power_cmd pm{};
-      pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
-      pm.flags = htole16(IWX_POWER_FLAGS_POWER_SAVE_ENA_MSK |
-                         IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK);
-      pm.keep_alive_seconds = htole16(25);
-      pm.rx_data_timeout = htole32(50000);
-      pm.tx_data_timeout = htole32(50000);
-      err = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr);
+      err = mld_sta_power(flags, 50000);
       _sta_paused = false;
     }
     nic_unlock();
@@ -1103,14 +1092,31 @@ bool IwxDevice::sta_rate_control() {
   c.max_mpdu_len = htole16(max_mpdu);
   const uint32_t id = iwx_cmd_id(IWX_TLC_MNG_CONFIG_CMD, IWX_DATA_PATH_GROUP, 0);
   const uint8_t ver = cmd_version(IWX_DATA_PATH_GROUP, IWX_TLC_MNG_CONFIG_CMD);
-  if (use_mld() && ver != 4) {
+  const bool v6 = use_mld() && mld_cmd::station_tlc_v6(ver, _card.wh);
+  if (use_mld() && ver != 4 && !v6) {
     _sta_tlc = false;
     _log("station: MLD TLC_MNG_CONFIG_CMD version " + std::to_string(ver) + " not supported, fixed rates");
     return false;
   }
   if (!nic_lock()) return false;
   int err;
-  if (ver == 4) {
+  if (v6) {
+    /* Linux fw/api/rs.h and mld/tlc.c: v6 keeps the A/B chain mask and
+     * LE16 flags from v4. Zero max_tx_op leaves TXOP unlimited. */
+    iwx_tlc_config_cmd_v6 c6{};
+    c6.sta_mask = htole32(1u << IWX_STATION_ID);
+    c6.phy_id = htole32(kStaPhy);
+    c6.max_ch_width = c.max_ch_width;
+    c6.mode = c.mode;
+    c6.chains = c.chains;
+    c6.sgi_ch_width_supp = c.sgi_ch_width_supp;
+    c6.flags = c.flags;
+    c6.non_ht_rates = c.non_ht_rates;
+    for (unsigned ss = 0; ss < 2; ++ss)
+      c6.ht_rates[ss][IWX_TLC_MCS_PER_BW_80] = htole32(le16toh(c.ht_rates[ss][IWX_TLC_MCS_PER_BW_80]));
+    c6.max_mpdu_len = c.max_mpdu_len;
+    err = send_cmd(id, &c6, sizeof(c6), false, nullptr);
+  } else if (ver == 4) {
     err = send_cmd(id, &c, sizeof(c), false, nullptr);
   } else {
     iwl_tlc_config_cmd_v3 v3{};
@@ -1199,10 +1205,7 @@ void IwxDevice::sta_leave() {
         pw.flags = 0;
         if (const int e = send_cmd(IWX_POWER_TABLE_CMD, &pw, sizeof(pw), false, nullptr))
           _log("station: MLD device power restore refused (" + std::to_string(e) + ")");
-        iwx_mac_power_cmd pm{};
-        pm.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(kStaMac, 0));
-        pm.keep_alive_seconds = htole16(25);
-        if (const int e = send_cmd(IWX_MAC_PM_POWER_TABLE, &pm, sizeof(pm), false, nullptr))
+        if (const int e = mld_sta_power(0, 0))
           _log("station: MLD MAC power restore refused (" + std::to_string(e) + ")");
       }
       if (_sta_queue_enabled && !_fw_error) {

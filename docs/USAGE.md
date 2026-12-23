@@ -2,6 +2,15 @@
 
 English · [简体中文](USAGE.zh-CN.md) · [Back to README](../README.md)
 
+## Linked devices
+
+1. Right-click a nearby device and choose **Linked devices**. Select additional endpoints, edit the local name and save. To merge groups, open one and choose **Merge group** beside the other, then save.
+2. Right-click the group to move a route up with **↑** or remove it with **×**. The first entry is preferred. Select an entry to reach its original menu. Saving fewer than two entries dissolves the group.
+3. Click a card or drop files onto it. Check the protocol and select **Send** on one available row. A recommendation never starts a transfer. Changes apply to future transfers. Cancel a running job explicitly before starting over.
+4. Open the main status menu → **Linked devices** to manage offline groups or switch suggestions off. After discovery ends, a temporary endpoint appears independently. Select its restore hint and check the destination group before confirming. If several devices share a name, compare the model and ID suffix. Choose **Ignore for now** to use the independent card.
+
+Links are local to this PC. A valid HTTPS LocalSend fingerprint can be saved as a certificate pin. A plugin may supply a stable node ID scoped to the signed-in account or network. Other entries, including AirDrop, require confirmation after discovery ends. Names and models only inform suggestions. Unknown presence requires manual choice. Automatic dispatch skips overlapping default targets and lists them for manual selection. Other defaults remain active. Authentication, receiving, relay and history still use the original protocol.
+
 ## What it does
 
 - **Receive from iPhone, iPad, and Mac.** Your PC shows up in the Apple AirDrop sheet like any Apple device. Files land in the folder you choose (default `Downloads\nekodrop`, with optional auto-sorting by file type), and you can accept or decline each transfer right from the Windows notification.

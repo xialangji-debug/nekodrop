@@ -2,13 +2,13 @@
 #   winawdl         radio pipe, RTL8852CE radio, awdld (OWL), Wintun, AirDrop engine (MIT/GPL-2.0/GPL-3.0)
 #   devourer        winawdl's Realtek RTL8852CE user-mode radio library (GPL-2.0)
 #   ForbiddenItlwm  iwlwifi firmware and its licence (GPL-2.0 / Intel redistribution)
-#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE and Intel BE200/BE201 firmware and their licences
+#   linux-firmware  the MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927, Realtek RTL8922AE, Intel 9560 (9000-series) and Intel BE200/BE201 firmware and their licences
 #   anDrop          its Huawei Share runtime for the optional Huawei Share worker (GPL-3.0)
 #   WirDrop         its Apple ID sign-in (appleid.exe, appleid-anisette.exe) for Contacts Only (MIT)
 #   winlibs MinGW   GCC for awdld
 #   WDK (NuGet)     UMDF headers and tools, only when no WDK is installed
 # Pinned to the versions nekodrop is tested with; the downloads are checked by SHA-256.
-param([switch]$Rtw89Only, [switch]$WirDropOnly)
+param([switch]$Rtw89Only, [switch]$IwmOnly, [switch]$WirDropOnly)
 
 $ErrorActionPreference = 'Stop'
 $tp = Join-Path (Split-Path $PSScriptRoot -Parent) 'third_party'
@@ -48,8 +48,26 @@ function Get-Rtw89Firmware {
   "linux-firmware (Realtek RTL8922AE) @ $($lfw.Substring(0, 7))"
 }
 
+$iwmFirmware = @(
+  @('intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode', '9A0C5D938646942F9798E6212579C25771E4BB44301CD409B82ABE361CA2C3E0'),
+  @('LICENSES/LICENCE.iwlwifi_firmware', '16D5040C7CF851FC693B7542E20870935B99802533EA1BFD231C377A2305E5C5')
+)
+function Get-IwmFirmware {
+  $iwmFw = Join-Path $tp 'linux-firmware-iwm9000'
+  New-Item -ItemType Directory -Force $iwmFw | Out-Null
+  foreach ($f in $iwmFirmware) {
+    Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/$($f[0])" `
+             (Join-Path $iwmFw (Split-Path $f[0] -Leaf)) $f[1]
+  }
+  "linux-firmware (Intel 9560 / 9000-series) @ $($lfw.Substring(0, 7))"
+}
+
 if ($Rtw89Only) {
   Get-Rtw89Firmware
+  return
+}
+if ($IwmOnly) {
+  Get-IwmFirmware
   return
 }
 
@@ -149,11 +167,14 @@ foreach ($f in @(@('WIFI_RAM_CODE_MT6639_2_1.bin', 'E841F5ED4FE547FF2F15275A2F33
 # Realtek RTL8922AE firmware and licence from the same pinned linux-firmware commit.
 Get-Rtw89Firmware
 
-# Intel BE200 (GL/FM) and BE201 (Bz/FM) API 100 firmware (embeds PNVM in TLV 74).
+# Intel Wireless-AC 9560 (9000-series, 8086:A370) API 46 firmware and licence.
+Get-IwmFirmware
+
+# Intel BE200 (GL/FM) API 100 and BE201 (Bz/FM) API 107 firmware (embeds PNVM in TLV 74).
 $be200Fw = Join-Path $tp 'linux-firmware-iwlwifi-be200'
 New-Item -ItemType Directory -Force $be200Fw | Out-Null
 foreach ($f in @(@('intel/iwlwifi/iwlwifi-gl-c0-fm-c0-100.ucode', 'F8CC54927AE551025A7550CF2117BDDA30DC1F392EE925E5C60D80A9CDB0179B'),
-                 @('intel/iwlwifi/iwlwifi-bz-b0-fm-c0-100.ucode', 'C6C8FB5B81172EBFA24D5E291C023479BDF56DD08F01FC0043BF6E438764B712'),
+                 @('intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode', '75117E1BC7139E1AAE3AFF8AF24A1118AD3F286E9473B547BEDFDE29868044D1'),
                  @('LICENSES/LICENCE.iwlwifi_firmware', '16D5040C7CF851FC693B7542E20870935B99802533EA1BFD231C377A2305E5C5'))) {
   Get-File "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$lfw/$($f[0])" `
            (Join-Path $be200Fw (Split-Path $f[0] -Leaf)) $f[1]

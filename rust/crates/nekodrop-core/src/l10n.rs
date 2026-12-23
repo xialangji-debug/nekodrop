@@ -335,7 +335,11 @@ mod tests {
     fn l10n_self_test_and_formatting() {
         let (langs, count) = L::self_test().expect("all 9 locales valid");
         assert_eq!(langs, 9);
-        assert_eq!(count, 1028);
+        assert_eq!(count, 1059);
+        assert_eq!(L::t_for("en", "send.unconfirmed"),
+            "No final receipt. Check with the receiver before sending again.");
+        assert_eq!(L::t_for("zh", "send.unconfirmed"),
+            "文件已发出，未收到回执。请先确认对方是否收到。");
         assert_eq!(L::t_for("zh", "perm.ancs"), "读取 iPhone 通知（ANCS）");
         assert_eq!(L::t_for("zh", "set.tab.race"), "竞速");
         assert_eq!(L::t_for("ja", "set.tab.race"), "レース");

@@ -10,14 +10,20 @@ use std::path::Path;
 use std::path::PathBuf;
 /// Create dest/name atomically, numbering it past any file that exists.
 pub fn open_new(dest: &Path, name: &str) -> io::Result<(String, File)> {
-    for i in 0..MAX_NAME_ATTEMPTS {
+    open_new_from(dest, name, 0).map(|(name, file, _)| (name, file))
+}
+
+/// A per-archive cursor avoids retrying every collision for every file.
+/// The cursor never replaces the atomic create_new check.
+pub fn open_new_from(dest: &Path, name: &str, start: u32) -> io::Result<(String, File, u32)> {
+    for i in start..MAX_NAME_ATTEMPTS {
         let cand = numbered(name, i);
         match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(dest.join(&cand))
         {
-            Ok(f) => return Ok((cand, f)),
+            Ok(f) => return Ok((cand, f, i + 1)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -31,10 +37,18 @@ pub fn open_new(dest: &Path, name: &str) -> io::Result<(String, File)> {
 /// The first number under which no file in dest has this stem, whatever its
 /// extension; 0 stands for the bare stem.
 pub fn free_number(dest: &Path, stem: &str) -> io::Result<u32> {
-    let taken: std::collections::HashSet<String> = std::fs::read_dir(dest)?
+    let taken = occupied_stems(dest)?;
+    first_free(&taken, stem)
+}
+
+pub fn occupied_stems(dest: &Path) -> io::Result<std::collections::HashSet<String>> {
+    Ok(std::fs::read_dir(dest)?
         .filter_map(|e| e.ok())
         .map(|e| casefold(split_ext(&e.file_name().to_string_lossy()).0))
-        .collect();
+        .collect())
+}
+
+pub fn first_free(taken: &std::collections::HashSet<String>, stem: &str) -> io::Result<u32> {
     (0..MAX_NAME_ATTEMPTS)
         .find(|&n| !taken.contains(&casefold(&numbered(stem, n))))
         .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, stem.to_string()))

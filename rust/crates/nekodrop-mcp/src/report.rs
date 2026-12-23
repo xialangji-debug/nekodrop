@@ -279,7 +279,7 @@ pub fn render(s: &Value) -> String {
     }
     section(
         &mut out,
-        "05 · 物理网卡与驱动 / SetupAPI、CM_Get_DevNode_Status、Class 注册表",
+        "05 · 物理网卡、USB 蓝牙控制器与驱动 / SetupAPI、CM_Get_DevNode_Status、Class 注册表",
         &win["net_devices"],
     );
     let table = win["interfaces"].clone();

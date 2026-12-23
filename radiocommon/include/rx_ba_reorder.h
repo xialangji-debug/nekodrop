@@ -8,9 +8,10 @@
  *
  * Adapted from the 802.11-2020 scoreboard algorithm (and YiHoooong/owly's
  * ba_reorder): in-order fast path with zero copies, duplicate suppression,
- * ADDBA/DELBA/BAR tracking, and 40 ms stall-flush timeout.
+ * ADDBA/DELBA/BAR tracking, and a pressure-dependent 20/40 ms stall-flush timeout.
  */
 #pragma once
+#include "airtime.h"
 
 #include <array>
 #include <bitset>
@@ -219,9 +220,11 @@ public:
   void flush_expired(uint64_t now_us, EmitFn &&emit) {
     for (auto &s : _sessions) {
       if (!s.active || s.buffered == 0) continue;
-      if (now_us < s.oldest_us || (now_us - s.oldest_us) < kStallTimeoutUs) continue;
+      if (now_us < s.oldest_us) continue;
+      const uint64_t wait_us = nd_reorder_wait(s.buffered, s.win_size);
+      if (now_us - s.oldest_us < wait_us) continue;
       if (_bounded_window) {
-        expire_window(s, now_us, emit);
+        expire_window(s, now_us, wait_us, emit);
         continue;
       }
       /* Find the nearest occupied slot ahead of head_seq and jump to it. */
@@ -277,8 +280,8 @@ private:
   }
 
   template <typename EmitFn>
-  void expire_window(Session &s, uint64_t now_us, EmitFn &&emit) {
-    // Scan only when a deadline is due. Release through the last expired
+  void expire_window(Session &s, uint64_t now_us, uint64_t wait_us, EmitFn &&emit) {
+    // Keep the same pressure sample for the whole scan. Release through the last expired
     // frame in sequence order; holes after it retain their own deadlines.
     uint16_t through = 0;
     uint64_t next = now_us;
@@ -286,7 +289,7 @@ private:
       const uint16_t seq = static_cast<uint16_t>((s.head_seq + d) & 0x0fffu);
       const auto &slot = s.slots[seq & (kMaxWin - 1u)];
       if (!slot.present || slot.seq != seq) continue;
-      if (now_us >= slot.since_us && now_us - slot.since_us >= kStallTimeoutUs) {
+      if (now_us >= slot.since_us && now_us - slot.since_us >= wait_us) {
         through = static_cast<uint16_t>(d + 1u);
         next = now_us;
       } else if (slot.since_us < next) {

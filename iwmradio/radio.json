@@ -1,0 +1,27 @@
+{
+  "api": 1,
+  "id": "nekodrop-iwmradio",
+  "name": "Intel Wireless-AC 9560 (iwmradio)",
+  "version": "1.0.0",
+  "author": "LLuptak",
+  "exe": "nekodrop-radio-iwm.exe",
+  "stop": "quit-check-exit",
+  "grammar": "npp-v1",
+  "capabilities": {
+    "concurrentWifi": false,
+    "highThroughput": false,
+    "structuredEvents": false,
+    "passiveChannelFallback": true
+  },
+  "adapters": [
+    {
+      "bus": "pcie",
+      "vendorId": "8086",
+      "deviceId": "A370",
+      "vendorName": "Intel",
+      "familyName": "Wireless-AC 9560 (9000, experimental)",
+      "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"],
+      "minBarBytes": "0x2000"
+    }
+  ]
+}

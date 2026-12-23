@@ -120,11 +120,21 @@ impl SettingsRepository {
     }
 
     pub fn update_and_load(&self, patch: &Value) -> io::Result<Settings> {
+        self.update_checked(patch, None)
+    }
+
+    pub(crate) fn update_checked(&self, patch: &Value, expected_links: Option<&Value>) -> io::Result<Settings> {
         let invalid = |msg| io::Error::new(io::ErrorKind::InvalidInput, msg);
         let fields = patch
             .as_object()
             .ok_or_else(|| invalid("expected settings object"))?;
         let mut doc = self.document()?;
+        if let Some(expected) = expected_links {
+            let current = doc.get("LinkedDevices").unwrap_or(&Value::Null);
+            if current != expected {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "LinkedDevices changed"));
+            }
+        }
         for (key, value) in fields {
             if !KNOWN_SETTINGS_KEYS.contains(&key.as_str()) {
                 return Err(invalid("unknown setting"));
@@ -167,6 +177,18 @@ impl SettingsRepository {
 #[cfg(test)]
 mod upgrade_parity {
     use super::*;
+    #[test]
+    fn linked_settings_stale_save_preserves_external_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SettingsRepository(dir.path().join("settings.json"));
+        let novel = json!({"version":2,"external":true});
+        repo.update(&json!({"LinkedDevices":novel})).unwrap();
+        let patch = json!({"LinkedDevices":null});
+        let result = repo.update_checked(&patch, Some(&Value::Null));
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(repo.load().unwrap().linked_devices, novel);
+    }
+
     #[test]
     fn every_wpf_property_roundtrips_across_an_unrelated_edit() {
         let source = include_str!("../../../../app/NekoDrop.Core/Settings/Settings.cs");

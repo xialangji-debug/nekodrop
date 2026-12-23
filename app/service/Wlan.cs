@@ -14,7 +14,7 @@ namespace NekoDrop.Service;
 public static class Wlan
 {
     public sealed record Network(string Ssid, string Bssid, int Channel, string Security, string? Passphrase,
-                                 string? PskHex, bool Open);
+                                 string? PskHex, bool Open, bool WindowsGcmp256 = false);
 
     /// <summary>Null when not connected; Security says what kept it from being usable.</summary>
     public static Network? Current(out string why, bool readKey = true, Guid? interfaceId = null)
@@ -281,21 +281,21 @@ public static class Wlan
             WlanFreeMemory(c);
         }
 
-        // DOT11_AUTH_ALGORITHM: 1 open, 6 RSNA (802.1X), 7 RSNA-PSK, 8 WPA3, 9 WPA3-SAE, 10 OWE.
-        // DOT11_CIPHER_ALGORITHM: 0 none, 4 CCMP.
-        string security = auth switch { 1 => "open", 7 => "WPA2-Personal", 6 => "WPA2-Enterprise", 8 or 9 => "WPA3", 10 => "OWE", _ => $"auth {auth}" };
+        // DOT11_AUTH_ALGORITHM: 1 open, 6 RSNA (802.1X), 7 RSNA-PSK, 8 WPA3-Enterprise 192-bit, 9 WPA3-SAE, 10 OWE.
+        // DOT11_CIPHER_ALGORITHM: 0 none, 4 CCMP, 9 GCMP-256.
+        string security = auth switch { 1 => "open", 7 => "WPA2-Personal", 6 => "WPA2-Enterprise", 8 => "WPA3-Enterprise", 9 => "WPA3", 10 => "OWE", _ => $"auth {auth}" };
         // Open, and Enhanced Open (OWE): no key; the radio finds OWE in the beacon.
         if ((auth == 1 && cipher == 0) || (auth == 10 && cipher == 4))
             return new Network(ssid, bssid, channel, security, null, null, true);
         // WPA3 (SAE): the radio uses WPA2-PSK where the network also offers it
         // (mixed, issue #12) and SAE with the same password where it does not.
-        var sae = (auth == 8 || auth == 9) && cipher == 4;
-        if ((auth != 7 && !sae) || cipher != 4)
+        // Windows may have negotiated GCMP-256 on a network that also offers CCMP.
+        if (!CanReadPersonalKey(auth, cipher))
         {
             why = $"{security} is not supported beside AirDrop (WPA2/WPA3-Personal or Enhanced Open with AES)";
-            return new Network(ssid, bssid, channel, security, null, null, false);
+            return new Network(ssid, bssid, channel, security, null, null, false, cipher == 9);
         }
-        if (!readKey) return new Network(ssid, bssid, channel, security, null, null, false);
+        if (!readKey) return new Network(ssid, bssid, channel, security, null, null, false, cipher == 9);
         uint flags = 4; // WLAN_PROFILE_GET_PLAINTEXT_KEY
         if (WlanGetProfile(h, ref guid, profile, IntPtr.Zero, out var xmlPtr, ref flags, out _) != 0)
         {
@@ -317,16 +317,20 @@ public static class Wlan
             return null;
         }
         return type == "networkKey" && key.Length == 64
-            ? new Network(ssid, bssid, channel, security, null, key, false)
-            : new Network(ssid, bssid, channel, security, key, null, false);
+            ? new Network(ssid, bssid, channel, security, null, key, false, cipher == 9)
+            : new Network(ssid, bssid, channel, security, key, null, false, cipher == 9);
     }
+
+    // Reading the key only permits an attempt. The radio checks the AP's
+    // group and pairwise suites for CCMP-128 before joining.
+    static bool CanReadPersonalKey(int auth, int cipher) => auth is 7 or 9 && cipher is 4 or 9;
 
     /// <summary>The client's reason code when Current() returned a network the station cannot
     /// join (neither open nor with a key), or null.</summary>
     internal static string? Unjoinable(Network n) =>
         n.Open || n.Passphrase is not null || n.PskHex is not null ? null : n.Security switch
         {
-            "WPA2-Enterprise" or "auth 3" or "auth 11" => "enterprise", // 3 WPA, 11 WPA3-Enterprise
+            "WPA2-Enterprise" or "WPA3-Enterprise" or "auth 3" or "auth 11" => "enterprise", // 3 WPA, 11 WPA3-Enterprise
             "WPA2-Personal" => "no-ccmp",
             "open" or "auth 2" or "auth 4" => "wep-or-wpa", // 2 shared-key WEP, 4 WPA-PSK
             _ => n.Security,
@@ -349,8 +353,12 @@ public static class Wlan
         try { WriteStaConfig(injected, "{00000000-0000-0000-0000-000000000000}"); }
         catch (ArgumentException) { threw = true; }
         if (!threw) yield return "Wlan.WriteStaConfig did not reject newline injection";
+        foreach (var cipher in new[] { 4, 9 })
+            if (!CanReadPersonalKey(7, cipher) || !CanReadPersonalKey(9, cipher) || CanReadPersonalKey(8, cipher))
+                yield return $"Wlan.CanReadPersonalKey confused PSK/SAE with enterprise for cipher {cipher}";
         var campus = new Network("Campus", "00:11:22:33:44:55", 36, "WPA2-Enterprise", null, null, false);
-        if (Unjoinable(campus) != "enterprise" || Unjoinable(campus with { Security = "open" }) != "wep-or-wpa")
+        if (Unjoinable(campus) != "enterprise" || Unjoinable(campus with { Security = "WPA3-Enterprise" }) != "enterprise" ||
+            Unjoinable(campus with { Security = "open" }) != "wep-or-wpa")
             yield return "Wlan.Unjoinable let Concurrent mode take the card on an 802.1X or WEP network (#352)";
         if (Unjoinable(campus with { Security = "open", Open = true }) is not null ||
             Unjoinable(campus with { Security = "WPA2-Personal", Passphrase = "password" }) is not null)
@@ -379,6 +387,7 @@ public static class Wlan
         // Air MAC address (#96): translated at the TAP boundary so factory OUI MACs work
         // without tap-windows6 rejecting non-locally-administered NetworkAddress values.
         if (!string.IsNullOrEmpty(staMac)) lines.Add($"mac={staMac}");
+        if (n.WindowsGcmp256) lines.Add("windows_gcmp256=1");
         if (n.Open) lines.Add("open=1");
         else if (n.PskHex is not null) lines.Add($"psk={n.PskHex}");
         else lines.Add($"passphrase={n.Passphrase}");

@@ -54,7 +54,8 @@ impl Radio {
     pub fn configure(&mut self, core: &CoreRuntime, s: &Settings, on: bool) {
         let data = core.paths().settings.parent().unwrap_or_else(|| Path::new("."));
         self.refresh_wake_policy(&nekodrop_core::identity::apple_profile(data), s);
-        if !s.quick_share_on || self.wake.is_none() {
+        // Quick Share uses its own BLE proxy, not the AirDrop wake listener.
+        if !s.quick_share_on || (self.wake.is_none() && !core.lan_only()) {
             if let Some(q) = self.quick.take() {
                 q.stop()
             }

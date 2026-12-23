@@ -9,6 +9,7 @@
  * wake flags, avoiding per-frame ReadFile/WriteFile kernel transitions.
  */
 #pragma once
+#include "airtime.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -113,6 +114,7 @@ public:
    * directly into the lock-free RX ring without an intermediate assembly buffer. */
   bool push_rx_parts(const uint8_t *hdr, uint32_t hdr_len, const uint8_t *body, uint32_t body_len,
                      bool signal_now = false) {
+    if (hdr_len > RADIO_LINK_MAX_PAYLOAD || body_len > RADIO_LINK_MAX_PAYLOAD - hdr_len) return false;
     const uint32_t len = hdr_len + body_len;
     if (!_layout || len == 0 || len > RADIO_LINK_MAX_PAYLOAD) return false;
     RadioShmRing &ring = _layout->rx;
@@ -120,7 +122,7 @@ public:
     const uint32_t w = static_cast<uint32_t>(ring.write_pos);
     const uint32_t r = static_cast<uint32_t>(InterlockedCompareExchange(&ring.read_pos, 0, 0));
     const uint32_t used = w - r;
-    if (RADIO_SHM_RING_SIZE - used < total) {
+    if (!nd_ring_fits(used, total, RADIO_SHM_RING_SIZE)) {
       InterlockedIncrement(&_rx_drops);
       return false;
     }
@@ -130,7 +132,9 @@ public:
     if (body_len) write_bytes(ring.data, w + 4u + hdr_len, body, body_len);
     MemoryBarrier();
     InterlockedExchange(&ring.write_pos, static_cast<LONG>(w + total));
-    if (signal_now || used == 0 || InterlockedCompareExchange(&ring.waiting, 0, 0) != 0) wake_rx();
+    // One arm/disarm exchange, not a test followed by a second exchange.
+    // Preserve the empty -> nonempty edge and the consumer's recheck.
+    if (signal_now || used == 0 || ring.waiting != 0) wake_rx();
     return true;
   }
 

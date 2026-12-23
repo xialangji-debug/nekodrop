@@ -4,7 +4,9 @@
 use log::{Level, LevelFilter, Metadata, Record};
 use std::io::Write;
 
+enum Entry { Line(String), Flush(std::sync::mpsc::SyncSender<()>) }
 struct Stderr;
+static QUEUE: std::sync::OnceLock<std::sync::mpsc::SyncSender<Entry>> = std::sync::OnceLock::new();
 
 impl log::Log for Stderr {
     fn enabled(&self, _: &Metadata) -> bool {
@@ -26,13 +28,38 @@ impl log::Log for Stderr {
             "{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02},{ms:03} {level} {}\n",
             record.args()
         );
-        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        if let Some(tx) = QUEUE.get() {
+            if record.level() <= Level::Warn {
+                let _ = tx.send(Entry::Line(line));
+            } else {
+                let _ = tx.try_send(Entry::Line(line));
+            }
+        } else {
+            let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        }
     }
-    fn flush(&self) {}
+    fn flush(&self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if let Some(q) = QUEUE.get() {
+            if q.try_send(Entry::Flush(tx)).is_ok() {
+                let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+            }
+        }
+    }
 }
 
 pub fn init(trace: bool) {
-    let _ = log::set_logger(&Stderr);
+    if log::set_logger(&Stderr).is_err() { return; }
+    let (tx, rx) = std::sync::mpsc::sync_channel(256);
+    if std::thread::Builder::new().name("airdrop-log".into()).spawn(move || {
+        let mut sink = std::io::stderr();
+        while let Ok(item) = rx.recv() {
+            match item {
+                Entry::Line(s) => { let _ = sink.write_all(s.as_bytes()); }
+                Entry::Flush(done) => { let _ = sink.flush(); let _ = done.send(()); }
+            }
+        }
+    }).is_ok() { let _ = QUEUE.set(tx); }
     log::set_max_level(if trace { LevelFilter::Debug } else { LevelFilter::Info });
 }
 

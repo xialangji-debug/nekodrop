@@ -31,10 +31,9 @@ struct CardInfo {
    * the rest of the listener after the station associates (docs/BE200.md §6). */
   bool late_listener = false;
   bool wait_for_awdl_address = false; /* BE200, and BE201 on Arrow Lake: see IwxDevice::set_address. */
-  /* VHT80 with one spatial stream only. The Sc/WH firmware (BE211) asserts on
-   * the first VHT80 2SS data frame (LMAC ADVANCED_SYSASSERT, data1 = that
-   * frame's rate, 0x0011d317), so the AWDL rate ladder stays at 1SS there.
-   * The FM radio (BE200/BE201) takes two streams and keeps them. */
+  bool disable_sta_tx_agg = false; /* Keep station ADDBA off independently of the monitor rate. */
+  /* Fixed-rate monitor queue only. Sc/WH c102 and Bz/FM c107 assert
+   * on the first VHT80 2SS frame (LMAC 0x1054, rate 0x0011d317). */
   bool vht_1ss = false;
   /* The Sc/WH radio (BE211). Gates what was measured on that firmware only:
    * station data at the firmware's own rate and the regulatory width cap.
@@ -193,7 +192,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
     if (fm) {
       c.firmware = "iwlwifi-gl-c0-fm-c0-100.ucode";
       c.name = "Intel(R) Wi-Fi 7 BE200 320MHz";
-      /* Same FM radio + MLD API 100 firmware lineage as BE201: defer the AWDL
+      /* Like BE201, defer the AWDL
        * listener until after the Wi-Fi station associates so LINK_CONFIG does
        * not hit LMAC ADVANCED_SYSASSERT in Concurrent mode. */
       c.late_listener = true;
@@ -223,6 +222,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
         c.firmware = "iwlwifi-sc-a0-wh-b0-c102.ucode";
         c.name = "Intel(R) Wi-Fi 7 BE211 320MHz";
         c.late_listener = true;
+        c.disable_sta_tx_agg = true;
         c.vht_1ss = true;
         c.wh = true;
         c.mld_tx_agg = true;
@@ -243,7 +243,7 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
     /* 8086:A840 and 8086:7740 both carry BE201 (FM) or, on subsystems 0090-009C,
      * AX211 (GF, #383). The GF radio takes the same path as on 8086:7740 below.
      * The Arrow Lake-H CNVi slot (8086:7740) reads an FM radio on BE201 modules
-     * too (#347): same firmware, PNVM-less package and late listener as A840. */
+     * too (#347): same firmware, embedded PNVM and late listener as A840. */
     if ((device == 0xA840 || (device == 0x7740 && fm)) && !(gf && mac == 0x46)) { /* BE201: Bz (0x46) or Bz_W (0x4B) with FM */
       if (mac != 0x46 && mac != 0x4B) {
         c.why = "a non-Bz MAC (" + std::to_string(mac) + ") on a Bz device ID";
@@ -253,8 +253,12 @@ inline CardInfo select(uint16_t device, uint32_t hw_rev, uint32_t rf_id, uint32_
         c.why = "8086:A840 with RF type " + std::to_string(rf) + ", only the FM (BE201) and GF (AX211) radios are ported";
         return c;
       }
-      /* The firmware contains its PNVM. */
-      c.firmware = "iwlwifi-bz-b0-fm-c0-100.ucode";
+      /* Embedded PNVM. A840/00E4 (#661), FM 4.5 s/0.5 s: cross-channel RX
+       * 15–25 MB/s with mixed WPA2/WPA3 Wi-Fi up. TX 1.5–3 MB/s, no BAs.
+       * Earlier prototype (30–40 MB/s on demand): see docs/BE200.md. */
+      c.firmware = "iwlwifi-bz-b0-fm-c0-c107.ucode";
+      c.vht_1ss = true;
+      c.disable_sta_tx_agg = true;
       c.name = "Intel(R) Wi-Fi 7 BE201 320MHz";
       c.tested = false;
       c.late_listener = true;

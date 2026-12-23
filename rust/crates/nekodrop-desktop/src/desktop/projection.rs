@@ -53,6 +53,7 @@ impl Desktop {
         let air = match service["radio"].as_str() {
             Some("on") => "ready",
             Some(v) => v,
+            None if self.core.lan_only() => "no_adapter",
             None => "service_stopped",
         };
         let (update, preview) = self

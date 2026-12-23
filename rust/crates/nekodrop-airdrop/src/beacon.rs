@@ -56,7 +56,8 @@ impl Beacon {
                     if let Some(tx) = &s.tx {
                         let _ = tx.send(Cmd::Mode(true));
                     }
-                    need_edge = true;
+                    // One rising edge per standby -> foreground transition.
+                    need_edge = s.looking_refs == 1;
                 }
             } else {
                 let (ready_tx, ready_rx) = channel::<String>();
@@ -274,11 +275,19 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
     };
     let mut is_looking = looking;
     let mut held = false;
-    let standby = (standby_s > 0).then(|| Duration::from_secs(standby_s));
+    let standby = (standby_s > 0).then(|| Duration::from_secs(standby_s.min(86400)));
     let mut next_standby = standby.map(|d| Instant::now() + d);
+    let mut failures = 0u32;
+    let mut retry = Instant::now();
     loop {
         let mut pulse = false;
-        match rx.recv_timeout(TICK) {
+        // Commands always interrupt the sleep. No health polling is needed
+        // while the publisher is intentionally stopped.
+        let tick = if held { Duration::from_secs(60) }
+            else if is_looking { TICK } else { Duration::from_secs(2) };
+        let wait = next_standby.filter(|_| !held && !is_looking)
+            .map_or(tick, |t| t.saturating_duration_since(Instant::now()).min(tick));
+        match rx.recv_timeout(wait) {
             Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Cmd::Pulse) => pulse = true,
             Ok(Cmd::Hold(h)) => held = h,
@@ -294,7 +303,7 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
         if !pulse && !is_looking && next_standby.is_some_and(|t| Instant::now() >= t) {
             pulse = true;
         }
-        if !pulse && !publisher.as_ref().is_some_and(|p| p.started()) {
+        if !pulse && Instant::now() >= retry && !publisher.as_ref().is_some_and(|p| p.started()) {
             pulse = true;
         }
         if pulse {
@@ -319,7 +328,18 @@ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, 
                 break;
             }
             if !held {
-                publisher = start(&hashes).ok();
+                match start(&hashes) {
+                    Ok(p) => {
+                        publisher = Some(p);
+                        failures = 0;
+                        retry = Instant::now();
+                    }
+                    Err(e) => {
+                        failures = (failures + 1).min(6);
+                        retry = Instant::now() + Duration::from_secs(1 << failures);
+                        log::warn!("Bluetooth restart deferred: {e}");
+                    }
+                }
             }
             next_standby = standby.map(|d| Instant::now() + d);
         }

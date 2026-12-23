@@ -20,6 +20,30 @@
 
 ---
 
+## v3.6.3 (Preview / 预览版)
+
+### 中文
+- **未适配网卡也能安装**：没有支持 AirDrop 的网卡时，由 Windows 管理网络，不安装 AirDrop 驱动或接管网卡。新装预置 LocalSend、Quick Share、华为分享、小米互传和互传联盟 v1/v2，在设置中按需开启。升级保留模块选择；各协议仍需要相应的网络、蓝牙或 Wi-Fi Direct 能力。
+- **AirDrop**：沿用 [3.6.3-alpha 的 137 项优化](https://github.com/zheznanohana/nekodrop/releases/tag/v3.6.3-alpha)，改进发现、发送流水线、慢盘接收与回执处理。BE201 更新至 c107，改进并发联网和设备唤醒（#661）。新增 Intel AC 9560（仅 8086:A370）实验性按需支持（#659、#653）。
+- **关联设备**：将同一设备的多个传输入口手动归组，发送前选择一个入口。插件可上报在线状态和身份范围（#652、#660）。
+- **托盘恢复**：修复资源管理器重启时可能遗漏托盘重建通知的问题。该修复针对图标消失，不代表已确认 #626 中进程退出的原因。
+- **安卓互传与蓝牙诊断**：对端刚唤醒、蓝牙特征尚未就绪时，互传联盟会短暂重查，不重复发送文件。v1 发送失败时，诊断报告区分蓝牙、Wi-Fi Direct、协商等阶段。另列 USB 蓝牙控制器的启动状态和问题码，便于区分 Wi-Fi 与蓝牙故障（#629、#633、#662）。
+
+### English
+- **Install without a supported AirDrop card.** Windows keeps control of networking. Setup skips AirDrop drivers and includes LocalSend, Quick Share, Huawei Share, Xiaomi Share and MTA v1/v2 on new installs. Enable them in Settings. Updates preserve module choices. Each protocol still needs its usual network, Bluetooth or Wi-Fi Direct capabilities.
+- **AirDrop:** Includes the [137 changes from 3.6.3-alpha](https://github.com/zheznanohana/nekodrop/releases/tag/v3.6.3-alpha), BE201 c107 improvements to reception, concurrent Wi-Fi and discovery (#661), and experimental on-demand Intel AC 9560 support for 8086:A370 only (#659, #653).
+- **Linked devices:** Group multiple endpoints manually and choose one route before sending. Plugins can report presence and identity scope (#652, #660).
+- **Tray:** Restore the tray icon if an Explorer restart notification was missed. This addresses icon loss, not a confirmed process crash in #626.
+- **Android sharing and Bluetooth diagnostics:** Retry incomplete GATT discovery before negotiation, not the transfer itself. Report the failing MTA v1 send stage and distinguish USB Bluetooth controller startup problems from Wi-Fi status (#629, #633, #662).
+
+---
+
+## v3.6.3-alpha (Alpha / 测试版)
+
+提升nekodrop引擎性能
+
+---
+
 ## v3.6.2 (Preview / 预览版)
 
 ### 中文

@@ -2,6 +2,7 @@
 /* Wi-Fi list rules the radio daemons share, apart from the radio so they can be
  * checked without one. */
 #pragma once
+#include "airtime.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -23,9 +24,11 @@ inline void note_ssid(std::string &name, const uint8_t *ssid, size_t len) {
 constexpr uint64_t kJoinHoldUS = 10000000;
 constexpr uint64_t kSettleUS = 3000000;
 
-inline bool must_wait(bool joining, bool running, uint64_t running_for_us, uint64_t asked_for_us) {
+inline bool must_wait(bool joining, bool running, uint64_t running_for_us, uint64_t asked_for_us,
+                      bool background = false, uint64_t idle_us = UINT64_MAX) {
   if (asked_for_us >= kJoinHoldUS) return false;
-  return joining || (running && running_for_us < kSettleUS);
+  return joining || (running && running_for_us < kSettleUS) ||
+         nd_defer_scan(background, asked_for_us, idle_us);
 }
 
 } // namespace wifi_scan

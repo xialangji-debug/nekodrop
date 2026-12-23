@@ -52,7 +52,12 @@ pub fn open(parent: &Ui, cx: &mut App) {
         .filter_map(|h| h.downcast::<Finder>())
         .next()
     {
-        let _ = existing.update(cx, |_, w, _| w.activate_window());
+        let _ = existing.update(cx, |s, w, cx|{
+            if parent.links_ui.open(){
+                s.ui.update(cx,|ui,cx|{ui.links_ui=parent.links_ui.clone();cx.notify()});
+            }
+            w.activate_window()
+        });
         return;
     }
     let mut state = parent.clone();
@@ -280,7 +285,9 @@ impl Render for Finder {
         let body_h = (height - HEAD - 1.).max(0.);
         let grid = self.ui.update(cx, |ui, ui_cx| {
             ui.mode = 2;
-            ui.nearby(at(0., 0., width, body_h), width, body_h, 0., w, ui_cx)
+            let grid=ui.nearby(at(0., 0., width, body_h), width, body_h, 0., w, ui_cx);
+            let grid=ui.peer_options(grid,width,body_h,ui_cx);
+            ui.links_overlay(grid,width,body_h,ui_cx)
         });
         root.child(
             at(0., HEAD + 1., width, body_h)

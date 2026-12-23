@@ -97,10 +97,11 @@ public sealed partial class App
     /// <summary>Why nekodrop's station cannot join a network (#97), from the radio's reason code.</summary>
     public static string UnsupportedNetworkText(string code) => code switch
     {
+        "gcmp-256" => L.T("wifi.unsupported.gcmp256"),
         "tkip-group" => L.T("wifi.unsupported.tkipGroup"),
         "24ghz-only" => L.T("wifi.unsupported.24ghzOnly"),
         "enterprise" => L.T("wifi.unsupported.enterprise"),
-        "no-ccmp" => L.T("wifi.unsupported.tkip"),
+        "no-ccmp" => L.T("wifi.unsupported.noCcmp"),
         "wep-or-wpa" => L.T("wifi.unsupported.wep"),
         _ => code,
     };

@@ -198,7 +198,7 @@ internal static class RadioPluginSelfTest
             dir = dir.Parent;
         if (dir is not null)
         {
-            foreach (var rel in new[] { "iwxradio", "mtradio", "mtkradio", "rtw89radio" })
+            foreach (var rel in new[] { "iwxradio", "iwmradio", "mtradio", "mtkradio", "rtw89radio" })
             {
                 var path = Path.Combine(dir.FullName, rel, "radio.json");
                 Check(File.Exists(path), $"{rel}/radio.json exists");

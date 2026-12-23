@@ -119,6 +119,9 @@ impl Engine {
         paths: &[String],
         links: bool,
     ) -> JoinHandle<()> {
+        // Older engines cannot resolve this selector and fail closed.
+        let pinned = peer.starts_with("pinned:ls:");
+        let peer = if pinned { &peer[7..] } else { peer };
         let key = peer
             .strip_prefix(PEER_PREFIX)
             .unwrap_or(peer)
@@ -128,6 +131,7 @@ impl Engine {
             .lock()
             .unwrap()
             .get(&key)
+            .filter(|p| !pinned || p.endpoint.https)
             .map(|p| p.endpoint.clone());
         let cancel = self.stop.child();
         let mut sends = self.sends.lock().unwrap_or_else(|e| e.into_inner());
@@ -140,7 +144,7 @@ impl Engine {
         let paths = paths.to_owned();
         tokio::spawn(async move {
             let result = match endpoint {
-                Some(endpoint) => this.transfer(&id, endpoint, paths, links, &cancel).await,
+                Some(endpoint) => this.transfer(&id, endpoint, paths, links, pinned, &cancel).await,
                 None => Err(Error::Protocol("peer_gone".into())),
             };
             let mut event = result.unwrap_or_else(|e| {
@@ -162,6 +166,7 @@ impl Engine {
         mut receiver: Endpoint,
         paths: Vec<String>,
         links: bool,
+        pinned: bool,
         cancel: &TransferCancellation,
     ) -> Result<Value> {
         let requested = paths.len();
@@ -188,7 +193,7 @@ impl Engine {
             let first = receiver
                 .post(&self.identity, "prepare-upload", prepare.as_bytes())
                 .await;
-            if matches!(first, Err(Error::Transport(_))) && !cancel.is_cancelled() {
+            if !pinned && matches!(first, Err(Error::Transport(_))) && !cancel.is_cancelled() {
                 receiver.https = !receiver.https;
                 return receiver
                     .post(&self.identity, "prepare-upload", prepare.as_bytes())

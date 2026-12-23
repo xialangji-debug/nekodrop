@@ -9,11 +9,16 @@ public sealed class IntelBackend : IVendorBackend
 {
     public RadioVendor Vendor => RadioVendor.Intel;
     public string VendorId => "8086";
-    public IReadOnlyList<IChipModule> Chips { get; } = [new IwxChip()];
+    public IReadOnlyList<IChipModule> Chips { get; } = [new IwxChip(), new IwmChip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
         var args = new List<string> { s.Channel.ToString(), "--width", s.Width.ToString() };
+        if (chip.Kind == ChipKind.Iwm)
+        {
+            args.AddRange(chip.ChipArgs(s));
+            return args;
+        }
         if (!string.IsNullOrEmpty(s.Country)) args.AddRange(["--country", s.Country]);
         if (s.StaConf is not null) args.AddRange(["--sta-config", s.StaConf]);
         var caps = s.Profile.Capabilities;
@@ -23,13 +28,10 @@ public sealed class IntelBackend : IVendorBackend
         if (s.FastUnlock && supported.HasFlag(RadioOptions.FastUnlock)) args.Add("--fast-unlock");
         if (s.CoexPlan && supported.HasFlag(RadioOptions.CoexPlan)) args.Add("--coex-plan");
         if (s.BtCoexBalanced) args.AddRange(["--bt-coex", "1"]);
-        if (s.HighThroughput && supported.HasFlag(RadioOptions.HighThroughput)) args.Add("--he80");
-        /* BE200 answers peers' receive ADDBA (#439 fixed the _staq / ADDBA stalls
-         * that made the firmware's receive sessions unusable on the FM radio).
-         * The BE211 runs the same Bz/MLD listener on the WH radio, so it takes the
-         * same help: without it every peer's request is declined (status 37) and
-         * uploads run one MPDU at a time (2026-12-12). */
-        if (s.Profile.DeviceId == "272B" || CardCatalog.IsBe211(s.Profile)) args.Add("--bz-block-ack");
+        // BE201 needs RX A-MSDU even at VHT rates. Keep awdld HE off regardless of saved settings.
+        var be201 = CardCatalog.IsBe201(s.Profile);
+        if (be201 ? s.Width == 80 : s.HighThroughput && supported.HasFlag(RadioOptions.HighThroughput)) args.Add("--he80");
+        if (be201 || s.Profile.DeviceId == "272B" || CardCatalog.IsBe211(s.Profile)) args.Add("--bz-block-ack");
         args.AddRange(chip.ChipArgs(s));
         return args;
     }
@@ -44,21 +46,12 @@ public sealed class IwxChip : IChipModule
     // IwxDevice::stop() resets the firmware and DMA; a hard kill leaves the card degraded.
     public ChipTraits Traits { get; } = new() { Stop = RadioStop.QuitCheckExit, EarlyFirmwareFault = true };
 
-    /// <summary>The station options need Concurrent (the radio runs the station).
-    /// --he80 is the 22000/AX210 listener's high-throughput mode; the Bz/MLD cards
-    /// aggregate with --aggregate instead and keep their own listener layout.</summary>
     public RadioOptions Supported(AdapterProfile profile)
     {
         var caps = profile.Capabilities;
         var options = RadioOptions.None;
         if (caps.SupportsConcurrentWifi)
             options |= RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6;
-        /* --he80 is the 22000/AX210 listener's mode. The BE211 (E440, WH radio)
-         * aggregates through --aggregate, but HE80 on that MLD listener is untested;
-         * the VHT80 path is the one measured at 23.8 MB/s receiving and 24.6 MB/s
-         * peak sending (18+ MB/s sustained), so it stays there. Every other card
-         * keeps the options it shipped with. The BE200 takes the BE211's MLD
-         * send path, so it stays off --he80 as well. */
         if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && !CardCatalog.IsBe200(profile))
             options |= RadioOptions.HighThroughput;
         return options;
@@ -73,4 +66,15 @@ public sealed class IwxChip : IChipModule
     /// <summary>--family when the model was chosen by hand (iwxradio/src/cards.h family_device).</summary>
     public IEnumerable<string> ChipArgs(RadioStart s) =>
         s.Profile.RadioFamily is { Length: > 0 } family ? ["--family", family] : [];
+}
+
+/// <summary>Intel 9000-series (Wireless-AC 9560, 8086:A370, iwmradio/): on-demand monitor/inject, takes --country when known.</summary>
+public sealed class IwmChip : IChipModule
+{
+    public ChipKind Kind => ChipKind.Iwm;
+    public RadioVendor Vendor => RadioVendor.Intel;
+    public string ExeName => "nekodrop-radio-iwm.exe";
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.QuitCheckExit };
+    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.None;
+    public IEnumerable<string> ChipArgs(RadioStart s) => s.FirmwareCountry is { } c ? ["--country", c] : [];
 }

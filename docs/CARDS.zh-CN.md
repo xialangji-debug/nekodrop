@@ -50,7 +50,7 @@ nekodrop 通过模块化底层驱动后端（`CardCatalog` + `radio_backend.h`�
 | Intel SnJ `2726`、QnJ `2720`、Ma `2729` | `8086:` | 上游没有固件 | ❌ |
 | **Intel Wi-Fi 7 BE200**（独立网卡） | `8086:272B` | gl-c0-fm-c0-100 · 同时联网（实验性）/ 按需 | 白银 · 已合入并发与启动修复，需复测不同信道。 [#438](../../../pull/438) [#439](../../../pull/439) [#617](../../../issues/617) |
 | Intel Wi-Fi 6E AX211（Lunar Lake，CNVi） | `8086:A840`，子系统 `0090` `0094` `0098` `009C` | linux-firmware `bz-b0-gf-a0-100` + PNVM（`iwx` 的 Bz/MLD 路径，同时连 Wi-Fi / 按需） | 🧪 实验性，v2.8.7 起支持（[#383](../../../issues/383)） |
-| **Intel Wi-Fi 7 BE201**（CNVi） | `8086:A840`；`8086:7740`，子系统 `00E0` `00E4` `00E8` `00EC` | linux-firmware `bz-b0-fm-c0-100`（`iwx` 的 Bz/MLD 路径，同时联网（实验性）与按需） | 🧪 实验性，已内置；`A840` 已在一台真机上双向 AirDrop 可用；`7740` 上的 BE201 于 [#347](../../../issues/347) 加入，走同一条路径，尚未在 `7740` 真机验证；同时联网时 iPhone 给电脑传大文件会卡住，传大文件请用按需模式；Wi-Fi 重连需要重启固件，会中断约 13–25 秒（[docs/BE200.md](BE200.md)） |
+| **Intel Wi-Fi 7 BE201**（CNVi） | `8086:A840`；`8086:7740`，子系统 `00E0` `00E4` `00E8` `00EC` | linux-firmware `bz-b0-fm-c0-c107`（`iwx` 的 Bz/MLD 路径，同时联网（实验性）与按需） | 🧪 实验性，已内置；`A840` 已在一台真机上双向 AirDrop 可用；`7740` 上的 BE201 于 [#347](../../../issues/347) 加入，走同一条路径，尚未在 `7740` 真机验证；c107 原型按需接收约 30–40 MB/s，同时联网时完成过一次 167.9 MB 跨信道接收；Wi-Fi 重连需要重启固件，会中断约 13–25 秒（[docs/BE200.md](BE200.md)） |
 | Panther Lake 上的 **Intel Wi-Fi 7 BE211**（CNVi） | `8086:E440` | linux-firmware `sc-a0-wh-b0-c102`（`iwx` 的 Bz/MLD 路径，同时联网（实验性）与按需） | 🧪 实验性，已内置；发送峰值 24.6 MB/s，接收 23.8 MB/s（[#477](../../../pull/477)） |
 | Panther Lake 上的 Intel Wi-Fi 6E AX211（CNVi） | `8086:E440`，子系统 `0094` | linux-firmware `sc-a0-gf-a0-100`（`iwx` 的 Bz/MLD 路径，同时联网与按需） | 🧪 实验性，已内置 |
 | Lunar Lake 上的 Intel BE211（Wi-Fi 7，CNVi，WH 射频） | `8086:A840` | 固件不同，未移植 | ❌ |

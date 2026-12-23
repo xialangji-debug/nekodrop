@@ -58,6 +58,7 @@ impl Hosts {
 
 pub struct CoreRuntime {
     paths: AppPaths,
+    lan_only: bool,
     settings: SettingsRepository,
     hosts: Arc<Mutex<Hosts>>,
     events: broadcast::Sender<Value>,
@@ -112,6 +113,10 @@ impl CoreRuntime {
     /// When `announce` is `true`, `ServiceLink` sends `{"do":"client-open"}` on connect.
     pub fn open_desktop(announce: bool) -> io::Result<Self> {
         let mut runtime = Self::new(AppPaths::discover()?, Vec::new());
+        if runtime.lan_only {
+            // Windows owns the adapter; never send client-open or wake to an old service.
+            return Ok(runtime);
+        }
         let service = if announce {
             ServiceLink::connect_default()
         } else {
@@ -121,6 +126,10 @@ impl CoreRuntime {
         runtime.listen_service_events(service.subscribe_events());
         runtime.service = Some(service);
         Ok(runtime)
+    }
+
+    pub fn lan_only(&self) -> bool {
+        self.lan_only
     }
 
     pub fn service_link(&self) -> Option<&ServiceLink> {
@@ -148,6 +157,7 @@ impl CoreRuntime {
             hosts.apply(initial);
         }
         Self {
+            lan_only: paths.plugins.with_file_name("lan-share-only").is_file(),
             paths,
             settings,
             hosts: Arc::new(Mutex::new(hosts)),
@@ -220,6 +230,7 @@ impl CoreRuntime {
             "protocols":names,
             "plugins":hosts.plugins.engines.len(),
             "brokenPlugins":hosts.plugins.broken.len(),
+            "lanOnly":self.lan_only,
             "serviceConnected":self.service.as_ref().is_some_and(ServiceLink::is_connected),
             "serviceState":hosts.service_state,
         })
@@ -242,6 +253,14 @@ impl CoreRuntime {
     }
 
     pub fn update_settings(&self, patch: &Value) -> io::Result<()> {
+        self.update_checked(patch, None)
+    }
+
+    pub fn update_linked_devices(&self, expected: &Value, next: &Value) -> io::Result<()> {
+        self.update_checked(&json!({"LinkedDevices":next}), Some(expected))
+    }
+
+    fn update_checked(&self, patch: &Value, expected_links: Option<&Value>) -> io::Result<()> {
         if patch.get("AppleIdPlusOn").and_then(Value::as_bool) == Some(false)
             && self.paths.settings.parent().is_some_and(|base| {
                 crate::identity::is_tpm_profile(&crate::identity::apple_profile(base))
@@ -250,7 +269,7 @@ impl CoreRuntime {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, crate::l10n::L::t("aid.tpmPlusLocked")));
         }
         let mut hosts = self.hosts.lock().unwrap();
-        let mut saved = self.settings.update_and_load(patch)?;
+        let mut saved = self.settings.update_checked(patch, expected_links)?;
         hosts.modules.apply_to_settings(&mut saved);
         hosts.apply(saved);
         let _ = self
@@ -267,6 +286,9 @@ impl CoreRuntime {
             return Ok(json!({"stopping":true}));
         }
         if method == "protocol.start" {
+            if self.lan_only && name == "airdrop" {
+                return Err("AirDrop unavailable on this adapter".into());
+            }
             if hosts.changing.iter().any(|p| p.eq_ignore_ascii_case(name)) {
                 return Err("plugin maintenance in progress".into());
             }
@@ -672,6 +694,32 @@ mod tests {
         }
     }
 
+
+    #[tokio::test]
+    async fn windows_network_mode_blocks_only_airdrop_and_preserves_settings() {
+        use crate::modules::save_enabled_modules;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let marker = dir.join("lan-share-only");
+        fs::write(&marker, b"").unwrap();
+        save_enabled_modules(&dir.join("modules.json"), &["radar", "localsend", "quickshare"]).unwrap();
+        let paths = AppPaths::new(dir, dir);
+        fs::write(&paths.settings, r#"{"Discoverable":true,"LocalSendOn":true,"QuickShareOn":true}"#).unwrap();
+        let rt = CoreRuntime::new(paths, vec![]);
+        assert!(rt.lan_only());
+        assert_eq!(rt.status()["lanOnly"], true);
+        assert!(rt.service_link().is_none());
+        let err = rt.protocol("protocol.start", &json!({"protocol":"airdrop"})).unwrap_err();
+        assert!(err.contains("AirDrop unavailable"));
+        let s = rt.settings().unwrap();
+        assert!(s.discoverable && s.local_send_on && s.quick_share_on);
+        let err = rt.protocol("protocol.start", &json!({"protocol":"localsend"})).unwrap_err();
+        assert_eq!(err, "protocol executable unavailable");
+        fs::remove_file(marker).unwrap();
+        let upgraded = CoreRuntime::new(AppPaths::new(dir, dir), vec![]);
+        assert!(!upgraded.lan_only());
+        assert!(upgraded.settings().unwrap().discoverable);
+    }
 
     #[tokio::test]
     async fn managed_modules_gate_start_reload_and_qr_preview() {

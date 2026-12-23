@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Intel Bz-family (BE200) transport registers/descriptors and MLD firmware API
- * command structures (API 86..100, monitor/inject subset).
+ * command structures (API 86..107, monitor/inject subset).
  *
  * Derived from Linux drivers/net/wireless/intel/iwlwifi (dual BSD/GPL:
  * iwl-csr.h, iwl-fh.h, fw/api/mac-cfg.h, fw/api/rx.h, fw/api/phy-ctxt.h,
@@ -58,7 +58,7 @@
 #define IWX_TFD_QUEUE_BC_SIZE_BZ                        4096u
 #define IWX_IPC_DRAM_MAP_ENTRY_NUM_MAX                  32u
 
-/* ---- Firmware TLV & capability additions (API 86..100) ---- */
+/* ---- Firmware TLV & capability additions (API 86..107) ---- */
 #define IWX_UCODE_TLV_PNVM_DATA                         74u
 #define IWX_UCODE_TLV_API_SMART_FIFO_OFFLOAD             68u
 #define IWX_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG          32u
@@ -118,6 +118,14 @@ struct iwx_mac_p2p_dev_data {
   uint32_t is_disc_extended;
 } __packed; /* MAC_CONTEXT_CONFIG_P2P_DEV_DATA_API_S_VER_1 */
 
+struct iwx_mac_nan_data {
+  struct {
+    uint8_t addr[6];
+    uint16_t reserved;
+  } __packed ndi_addrs[2];
+  uint32_t ndi_addrs_count;
+} __packed; /* MAC_CONTEXT_CONFIG_NAN_DATA_API_S_VER_1 */
+
 /* MAC_CONTEXT_CONFIG_CMD_API_S_VER_2 / _VER_3 (52 bytes) */
 struct iwx_mac_config_cmd {
   uint32_t id_and_color;
@@ -135,6 +143,29 @@ struct iwx_mac_config_cmd {
     struct iwx_mac_p2p_dev_data p2p_dev;
   };
 } __packed;
+
+/* MAC_CONTEXT_CONFIG_CMD_API_S_VER_4 (56 bytes, adds NAN union arm) */
+struct iwx_mac_config_cmd_v4 {
+  uint32_t id_and_color;
+  uint32_t action;
+  uint32_t mac_type;
+  uint8_t local_mld_addr[6];
+  uint16_t reserved_for_local_mld_addr;
+  uint32_t filter_flags;
+  uint8_t he_support;
+  uint8_t he_ap_support;
+  uint8_t eht_support;
+  uint8_t uhr_support;
+  uint32_t wifi_gen_reserved;
+  uint32_t nic_not_ack_enabled;
+  union {
+    struct iwx_mac_client_data client;
+    struct iwx_mac_p2p_dev_data p2p_dev;
+    struct iwx_mac_nan_data nan;
+  };
+} __packed;
+static_assert(sizeof(iwx_mac_config_cmd) == 52, "MAC_CONFIG v3 is 52 bytes");
+static_assert(sizeof(iwx_mac_config_cmd_v4) == 56, "MAC_CONFIG v4 is 56 bytes");
 
 /* enum iwl_link_ctx_modify_flags */
 #define IWX_LINK_CONTEXT_MODIFY_ACTIVE                  (1u << 0)
@@ -181,6 +212,9 @@ struct iwx_link_config_cmd {
   uint16_t reserved_for_ibss_bssid_addr;
   uint32_t reserved1[8];
 } __packed;
+
+/* v8 retains the v7 fields we use. Leave the reserved tail zero. */
+static_assert(sizeof(iwx_link_config_cmd) == 208);
 
 /* enum iwl_fw_sta_type */
 #define IWX_STATION_TYPE_PEER                           0u
@@ -248,6 +282,83 @@ struct iwx_sta_cfg_cmd_v2 {
   uint8_t mic_compute_pad_delay;
   uint8_t reserved[2];
 } __packed;
+
+/* STA_CMD_API_S_VER_3 (112 bytes; link_id becomes link_mask) */
+struct iwx_sta_cfg_cmd_v3 {
+  uint32_t sta_id;
+  uint32_t link_mask;
+  uint8_t peer_mld_address[6];
+  uint16_t reserved_for_peer_mld_address;
+  uint8_t peer_link_address[6];
+  uint16_t reserved_for_peer_link_address;
+  uint32_t station_type;
+  uint32_t assoc_id;
+  uint32_t beamform_flags;
+  uint32_t mfp;
+  uint32_t mimo;
+  uint32_t mimo_protection;
+  uint32_t ack_enabled;
+  uint8_t cip_defer;
+  uint8_t epp_robust;
+  uint16_t reserved1;
+  uint32_t tx_ampdu_spacing;
+  uint32_t tx_ampdu_max_size;
+  uint32_t sp_length;
+  uint32_t uapsd_acs;
+  struct iwx_he_pkt_ext_v2 pkt_ext;
+  uint32_t htc_flags;
+  uint8_t use_ldpc_x2_cw;
+  uint8_t use_icf;
+  uint8_t dps_pad_time;
+  uint8_t dps_trans_delay;
+  uint8_t dps_enabled;
+  uint8_t mic_prep_pad_delay;
+  uint8_t mic_compute_pad_delay;
+  uint8_t nmi_sta_id;
+  uint8_t ndi_local_addr[6];
+  uint8_t reserved[2];
+} __packed;
+static_assert(sizeof(iwx_sta_cfg_cmd_v2) == 104, "STA_CONFIG v2 is 104 bytes");
+static_assert(sizeof(iwx_sta_cfg_cmd_v3) == 112, "STA_CONFIG v3 is 112 bytes");
+
+/* CLIENT_PM_POWER_TABLE_S_VER_3 (20 bytes; MAC_PM_POWER_TABLE v3 on c107) */
+struct iwx_mac_power_cmd_v3 {
+  uint32_t id_and_color;
+  uint16_t flags;
+  uint16_t keep_alive_seconds;
+  uint32_t rx_data_timeout;
+  uint32_t tx_data_timeout;
+  uint8_t lprx_rssi_threshold;
+  uint8_t skip_dtim_periods;
+  uint8_t qndp_tid;
+  uint8_t uapsd_ac_flags;
+} __packed;
+static_assert(sizeof(iwx_mac_power_cmd_v3) == 20, "MAC_PM_POWER_TABLE v3 is 20 bytes");
+
+#define IWX_SCAN_MAX_NUM_CHANS_V4 68u
+
+struct iwx_scan_channel_params_v8 {
+  uint8_t flags;
+  uint8_t count;
+  uint8_t n_aps_override[2];
+  struct iwx_scan_channel_cfg_umac channel_config[IWX_SCAN_MAX_NUM_CHANS_V4];
+} __packed; /* SCAN_CHANNEL_PARAMS_API_S_VER_8 */
+
+struct iwx_scan_req_params_v18 {
+  struct iwx_scan_general_params_v10 general_params;
+  struct iwx_scan_channel_params_v8 channel_params;
+  struct iwx_scan_periodic_parms_v1 periodic_params;
+  struct iwx_scan_probe_params_v4 probe_params;
+} __packed; /* SCAN_REQUEST_PARAMS_API_S_VER_18 */
+
+struct iwx_scan_req_umac_v18 {
+  uint32_t uid;
+  uint32_t ooc_priority;
+  struct iwx_scan_req_params_v18 scan_params;
+} __packed; /* SCAN_REQUEST_CMD_UMAC_API_S_VER_18 */
+static_assert(sizeof(iwx_scan_req_umac_v18) ==
+                  sizeof(iwx_scan_req_umac_v14) + sizeof(iwx_scan_channel_cfg_umac),
+              "SCAN_REQ_UMAC v18 adds exactly 1 channel_config entry");
 
 /* REMOVE_STA_API_S_VER_1 (4 bytes) */
 struct iwx_remove_sta_cmd {

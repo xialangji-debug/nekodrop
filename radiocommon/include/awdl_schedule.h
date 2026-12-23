@@ -7,6 +7,7 @@
  * Used only by experimental A-MPDU sending (--aggregate).
  */
 #pragma once
+#include "airtime.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -218,20 +219,9 @@ struct PeerSchedule {
     // Picks the offset where the fewest of the peer's frames fall in entries that say it's away.
     // Only when there is an away entry to tell offsets apart, and the best one is nearly clean.
     void calibrate() {
-        unsigned away = 0;
-        for (unsigned k = 0; k < kPeerSeqEntries; ++k) away += channels[k] != ourChannel;
-        if (!away || away == kPeerSeqEntries) return;
-        uint32_t best = 0xffffffff, second = 0xffffffff;
-        uint8_t bestOffset = 0;
-        for (unsigned r = 0; r < kPeerSeqEntries; ++r) {
-            uint32_t inAway = 0;
-            for (unsigned s = 0; s < kPeerSeqEntries; ++s)
-                if (channels[(s + r) % kPeerSeqEntries] != ourChannel) inAway += bins[s];
-            if (inAway < best) { second = best; best = inAway; bestOffset = uint8_t(r); }
-            else if (inAway < second) second = inAway;
-        }
-        if (best * 100 > binFrames * kPeerCalibrateMaxAwayPercent || second <= best) return;
-        offset = bestOffset;
+        const auto best = nd_phase(channels, bins, ourChannel, kPeerCalibrateMaxAwayPercent);
+        if (best >= kPeerSeqEntries) return;
+        offset = static_cast<uint8_t>(best);
         calibrated = true;
         refuted = false;
         ++calibrations;
@@ -295,12 +285,16 @@ struct PeerSchedule {
     }
     // Whether new A-MPDU frames should stay in the host wait queue so the hardware aggregation
     // ring drains cleanly on-channel before `shouldPause` disables station transmit.
-    bool shouldDrain(uint64_t t) const {
-        if (!known() || !fresh(t) || !eawUS) return false;
-        if (shouldPause(t)) return true;
+    uint64_t remainingHereUS(uint64_t t) const {
+        if (!known() || !fresh(t) || !eawUS) return UINT64_MAX;
         uint64_t into = 0;
         const uint32_t eaw = eawAt(t, &into);
-        return eawUS - into <= kPeerDrainEarlyUS && !presentForSend(eaw + 1);
+        return presentForSend(eaw + 1) ? UINT64_MAX : eawUS - into;
+    }
+    bool shouldDrain(uint64_t t, unsigned pressure = 0) const {
+        if (!known() || !fresh(t) || !eawUS) return false;
+        if (shouldPause(t)) return true;
+        return remainingHereUS(t) <= nd_drain_us(pressure);
     }
     // iface161 send gate, for frames to the peer outside an aggregated bulk send. Away: the schedule has it
     // off our channel (with the pause margins). Doze: it is on our channel but idle (`dozing`), and `t` is

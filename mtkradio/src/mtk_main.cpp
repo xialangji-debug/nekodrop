@@ -721,7 +721,11 @@ int main(int argc, char **argv) {
     const bool running = station_on_air() && sta->state() == WifiStation::State::Running;
     const uint64_t running_for = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - running_since).count());
-    if (wifi_scan::must_wait(station_joining(), running, running_for, now_us() - held_scan.asked_us))
+    const auto now = now_us();
+    const uint64_t idle_us = last_awdl_data_us && now >= last_awdl_data_us
+        ? now - last_awdl_data_us : UINT64_MAX;
+    if (wifi_scan::must_wait(station_joining(), running, running_for, now - held_scan.asked_us,
+                             held_scan.background, idle_us))
       return;
     held_scan.waiting = false;
     start_scan(held_scan.ssid, held_scan.background);
@@ -1072,10 +1076,10 @@ int main(int argc, char **argv) {
       if (c.type == kStaEthernet) {
         if (sta) sta->on_ethernet(c.payload.data(), c.payload.size());
       } else if (c.type == kScanRequest || c.type == kBackgroundScan) {
+        if (!held_scan.waiting) held_scan.asked_us = now_us();
         held_scan.waiting = true;
         held_scan.background = c.type == kBackgroundScan;
         held_scan.ssid = c.payload;
-        held_scan.asked_us = now_us();
       } else if (c.type == kRejoinRequest) {
         if (sta) {
           log_line("event: wifi-stall");

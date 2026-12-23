@@ -3,7 +3,7 @@
 ; needed), the user-mode radios, awdld + Wintun, the native Rust AirDrop engine
 ; (nekodrop-airdrop.exe), native Rust protocol workers, the register-proxy
 ; driver, TAP-Windows, firewall rules and the service.
-#define AppVersion "3.6.2"
+#define AppVersion "3.6.3"
 
 [Setup]
 AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}
@@ -162,8 +162,7 @@ begin
       Result := True;
 end;
 
-// True when modules.json (written by install.ps1 just now) lists Clash TUN switching.
-// AC 3165 LAN-share-only installs keep the native Wi-Fi driver and skip AirDrop.
+// Windows networking installs do not depend on the AirDrop service.
 function LanShareOnlyInstall: Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\lan-share-only'));

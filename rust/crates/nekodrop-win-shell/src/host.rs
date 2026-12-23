@@ -24,6 +24,13 @@ use windows::{
 
 const PROBE: u32 = WM_APP + 217;
 const TRAY_EVENT: u32 = WM_APP + 218;
+const RESTORE_TRAY: u32 = WM_APP + 219;
+const TRAY_RETRY_TIMER: usize = 3;
+static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+fn taskbar_restart(msg: u32, registered: u32) -> bool {
+    registered != 0 && msg == registered
+}
 type Sample = (Panel, std::time::Instant, mpsc::SyncSender<(u128, bool)>);
 const UPDATE: u32 = WM_APP + 211;
 const PILL: u32 = WM_APP + 212;
@@ -156,6 +163,12 @@ impl DropCallback for Target {
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Shell notifications can arrive via SendMessage, not just GetMessage.
+    // Explorer broadcasts TaskbarCreated via SendMessage. Forward it to
+    // the owning loop instead of mutating the tray in a reentrant callback.
+    if taskbar_restart(msg, TASKBAR_CREATED.get().copied().unwrap_or(0)) {
+        unsafe { let _ = PostMessageW(hwnd, RESTORE_TRAY, wp, lp); }
+        return LRESULT(0);
+    }
     if msg == WM_TRAY_CALLBACK {
         unsafe {
             let _ = PostMessageW(hwnd, TRAY_EVENT, wp, lp);
@@ -952,7 +965,7 @@ fn run(
         let mut snapshot = initial;
         let mut keys = HotkeyHandle::new(hwnd);
         keys.update(settings.hotkey, &settings.hotkey_keys);
-        let explorer = RegisterWindowMessageW(w!("TaskbarCreated"));
+        let explorer = *TASKBAR_CREATED.get_or_init(|| RegisterWindowMessageW(w!("TaskbarCreated")));
         let watcher = DragWatcher::new(
             || false,
             move || post(raw, PILL),
@@ -987,6 +1000,9 @@ fn run(
         let mut staged_cache = None;
         // Coalesce discovery bursts; warm panels on the STA outside the input path.
         SetTimer(hwnd, 2, 150, None);
+        if !tray.ensure_registered() {
+            SetTimer(hwnd, TRAY_RETRY_TIMER, 3000, None);
+        }
         let _ = ready.send(Ok(raw));
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let mut probe = None;
@@ -1242,6 +1258,11 @@ fn run(
                             hide = show.is_none();
                         }
                     }
+                    WM_TIMER if msg.wParam.0 == TRAY_RETRY_TIMER => {
+                        if tray.ensure_registered() {
+                            let _ = KillTimer(hwnd, TRAY_RETRY_TIMER);
+                        }
+                    }
                     WM_TIMER if msg.wParam.0 == 2 => {
                         let _ = KillTimer(hwnd, 2);
                         if panel.is_none() && !snapshot.devices.iter().any(|d| d.busy) {
@@ -1283,7 +1304,11 @@ fn run(
                                     && shown.elapsed().as_secs() > 30);
                         }
                     }
-                    m if m == explorer => tray.re_add_after_explorer_restart(),
+                    m if m == RESTORE_TRAY || taskbar_restart(m, explorer) => {
+                        if !tray.re_add_after_explorer_restart() {
+                            SetTimer(hwnd, TRAY_RETRY_TIMER, 3000, None);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1587,6 +1612,12 @@ fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
 #[cfg(test)]
 mod menu_tests {
     use super::*;
+    #[test]
+    fn taskbar_restart_requires_a_registered_message() {
+        assert!(!taskbar_restart(0, 0));
+        assert!(!taskbar_restart(WM_TIMER, 0xc123));
+        assert!(taskbar_restart(0xc123, 0xc123));
+    }
     #[test]
     fn native_menu_groups_and_commands() {
         let mut snap = ShellUiSnapshot::default();

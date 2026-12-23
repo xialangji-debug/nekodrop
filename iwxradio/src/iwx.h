@@ -67,8 +67,7 @@ public:
    * client link activates, so only PHY 0 is created at start-up and
    * listener_ensure() adds the rest after association. False everywhere else. */
   bool late_listener() const { return _card.late_listener; }
-  /* Sc/WH (BE211): the firmware asserts on a VHT80 2SS data frame, so the
-   * AWDL rate ladder must stay at one stream. False for the FM radio. */
+  bool sta_tx_agg_disabled() const { return _card.disable_sta_tx_agg; }
   bool vht_single_stream() const { return _card.vht_1ss; }
   /* True when AWDL can transmit and receive now: the late listener is up, or
    * the card always keeps its listener. */
@@ -252,7 +251,7 @@ public:
   bool sta_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window);
   bool sta_remove_rx_ba(unsigned tid);
   /* Station TX A-MPDU / Block Ack on TID 0 (QoS Data, gated by DataPlaneAccel).
-   * Never on the Bz/WH radio (BE211, vht_1ss): opening the station's own TX
+   * Never on the BE211 or BE201 c107: opening the station's own TX
    * Block Ack with the access point (ADDBA to the AP) asserts this firmware
    * about 0.4 s later. 2026-12-14 19:55:35, 20:08:18 and 20:12:31 each read
    * "station: TX Block Ack on TID 0 open (window 64, agg_seq 0)" and then
@@ -261,7 +260,7 @@ public:
    * Block Acks from the AP are unaffected (they open at association without
    * an error), so AP downloads keep their aggregation and only our upload
    * stays on single MPDUs. */
-  bool sta_tx_agg_capable() const { return _sta_aggq.count > 0 && !_card.vht_1ss; }
+  bool sta_tx_agg_capable() const { return _sta_aggq.count > 0 && !sta_tx_agg_disabled(); }
   bool sta_tx_agg_setup();
   bool sta_tx_agg_enable(bool on);
   bool sta_tx_agg_flush();
@@ -403,6 +402,7 @@ private:
   int mld_sta_link_add();
   int mld_sta_link_modify(bool active, uint32_t modify_mask);
   int mld_sta_link_remove();
+  int mld_sta_power(uint16_t flags, uint32_t timeout, uint8_t skip_dtim = 0);
   int mld_sta_cfg_ap(bool assoc);
   int sta_he_context(); /* STA_HE_CTXT_CMD (pre-Bz firmware), experimental Wi-Fi 6 */
   int mld_sec_key_remove(uint32_t key_id, uint32_t key_flags);

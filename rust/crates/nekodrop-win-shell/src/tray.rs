@@ -482,6 +482,7 @@ pub fn tray_receive_status(snapshot: &ShellUiSnapshot) -> (TrayReceiveState, Str
     }
     let idle_label = match snapshot.air_state.as_str() {
         "off" => String::new(),
+        "lan_only" => nekodrop_core::l10n::L::t("lan.network"),
         "on" | "ready" => snapshot.strings.status_ready.clone(),
         "starting" => snapshot.strings.status_starting.clone(),
         "standby" => snapshot.strings.status_standby.clone(),
@@ -562,13 +563,24 @@ impl TrayIconHost {
     fn add_icon(&mut self, tip: &str) {
         let nid = self.make_nid((NIF_MESSAGE | NIF_ICON | NIF_TIP).0, Some(tip));
         unsafe {
-            self.added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
+            // TaskbarCreated is also sent for display changes. If the
+            // icon still exists, update its callback and tip in place.
+            self.added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
+                || Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool();
             if self.added{TRAY_OWNER.store(self.hwnd.0 as isize,std::sync::atomic::Ordering::Release);}
         }
     }
 
-    pub fn re_add_after_explorer_restart(&mut self) {
-        self.add_icon(&self.last_tip.clone());
+    pub fn ensure_registered(&mut self) -> bool {
+        if !self.added {
+            self.add_icon(&self.last_tip.clone());
+        }
+        self.added
+    }
+
+    pub fn re_add_after_explorer_restart(&mut self) -> bool {
+        self.added = false;
+        self.ensure_registered()
     }
 
     pub fn update(&mut self, snapshot: &ShellUiSnapshot, now_ms: u64, progress: bool) {

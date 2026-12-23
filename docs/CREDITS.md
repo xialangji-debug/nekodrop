@@ -113,8 +113,8 @@ nekodrop as a whole is **GPL-2.0** (see [LICENSE](../LICENSE)), because `iwxradi
 - `awdld`: GPL-3.0-or-later, from winawdl/OWL. It is a separate program talking over a pipe.
 - The Quick Share worker (`quickshare\`): upstream quickshare-cli-py is MIT. It is a separate program talking over stdin/stdout, off by default.
 - `nekodrop-huaweishare.exe`: GPL-3.0-only, Huawei Share worker based on anDrop, off by default.
-- `gpui` (Zed Industries): Apache-2.0, powering the `nekodrop.exe` desktop UI.
+- [GPUI 0.2.2](GPUI.md) (Zed Industries): Apache-2.0. See the [Windows dependency inventory](GPUI-dependencies.csv) and the [GPLv2 linking exception](GPUI.md#gplv2-linking-exception) for `nekodrop.exe`.
 - iwlwifi firmware: Intel's redistribution license (`licenses\iwlwifi-firmware.txt`).
 - Wintun and TAP-Windows: their own licenses.
 
-The installer copies every license into `licenses\`.
+For the license files staged under `licenses\`, see the [installer script](../scripts/build-installer.ps1).

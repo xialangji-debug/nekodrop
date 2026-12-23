@@ -1,7 +1,6 @@
 {
   "PCI:8086:4D40": {"level":"research","issue":655,"next":"Obtain full SUBSYS and REV. Only 00948086 is the AX211 candidate in #655."},
   "PCI:8086:4D40:00948086": {"level":"L2","issue":655,"backend":"iwxradio","next":"Compare #383 A840 GF, RF, firmware and upstream board match. No 4D40 hardware validation yet."},
-  "PCI:8086:A370": {"level":"L5","issue":659,"next":"Community iwmradio prototype #653; PR #659. Check the exact board and firmware before testing. Not a built-in 9560 match."},
   "USB:A69C:8D81:02": {"level":"L5","issue":630,"next":"AIC8800D80 MI_02: community RX observations; need over-air TX confirmation on a second device."},
   "PCI:8086:3165": {"level":"LAN-only","next":"Keep Windows Wi-Fi. LAN sharing is not AWDL support."},
   "PCI:8086:E340:03148086": {"level":"L3","issue":654,"backend":"iwxradio","next":"BE213 experimental board; review PR #654. Not in the built-in catalog."},

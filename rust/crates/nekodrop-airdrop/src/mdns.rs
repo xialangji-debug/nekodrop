@@ -155,6 +155,7 @@ fn forward_response(index: u32, src: Ipv6Addr, packet: &[u8]) {
 pub enum Value {
     Ptr(String),
     Srv(String, u16),
+    Flags(u32),
     Aaaa(Ipv6Addr),
 }
 
@@ -181,11 +182,19 @@ pub fn response_records(p: &[u8]) -> Vec<(String, u16, u32, Value)> {
             if start + len > p.len() {
                 return None;
             }
+            if be16(p, o + 2)? & !CACHE_FLUSH != CLASS_IN {
+                off = start + len;
+                continue;
+            }
+            let end = start + len;
             let value = match rtype {
-                TYPE_PTR => decode_name(p, start).map(|(n, _)| Value::Ptr(n.to_lowercase())),
-                TYPE_SRV => {
+                TYPE_PTR => decode_name(p, start).filter(|(_, pos)| *pos <= end)
+                    .map(|(n, _)| Value::Ptr(n.to_lowercase())),
+                TYPE_TXT => cache::flags(&p[start..end]).map(Value::Flags),
+                TYPE_SRV if len >= 7 => {
                     let port = be16(p, start + 4)?;
-                    decode_name(p, start + 6).map(|(n, _)| Value::Srv(n.to_lowercase(), port))
+                    decode_name(p, start + 6).filter(|(_, pos)| *pos <= end)
+                        .map(|(n, _)| Value::Srv(n.to_lowercase(), port))
                 }
                 TYPE_AAAA if len == 16 => {
                     let mut b = [0u8; 16];
@@ -204,107 +213,8 @@ pub fn response_records(p: &[u8]) -> Vec<(String, u16, u32, Value)> {
     parse().unwrap_or_default()
 }
 
-/// What responses have said about the instances of one service type.
-pub struct Instances {
-    type_name: String,
-    names: HashSet<String>,
-    services: HashMap<String, (String, u16, Ipv6Addr)>,
-    addresses: HashMap<String, Ipv6Addr>,
-    heard: HashMap<String, Instant>,
-}
-
-impl Instances {
-    pub fn new(service_type: &str) -> Self {
-        Instances {
-            type_name: service_type.to_lowercase(),
-            names: HashSet::new(),
-            services: HashMap::new(),
-            addresses: HashMap::new(),
-            heard: HashMap::new(),
-        }
-    }
-
-    pub fn feed(&mut self, p: &[u8], source: Ipv6Addr) -> bool {
-        let records = response_records(p);
-        let any = !records.is_empty();
-        for (name, rtype, ttl, value) in records {
-            match (rtype, value) {
-                (TYPE_PTR, Value::Ptr(v)) if name == self.type_name => {
-                    if ttl > 0 {
-                        self.heard.insert(v.clone(), Instant::now());
-                        self.names.insert(v);
-                    } else {
-                        self.names.remove(&v);
-                    }
-                }
-                (TYPE_SRV, Value::Srv(host, port)) if name.ends_with(&format!(".{}", self.type_name)) => {
-                    // A responder that leaves its address out is at the source.
-                    self.services.insert(name, (host, port, source));
-                }
-                (TYPE_AAAA, Value::Aaaa(a)) if a.segments()[0] == 0xfe80 => {
-                    self.addresses.insert(name, a);
-                }
-                _ => {}
-            }
-        }
-        any
-    }
-
-    /// Forget whatever was learned from or points at this address: after the
-    /// local address rotates, the old one is not a peer either (#440).
-    pub fn drop_address(&mut self, target: Ipv6Addr) {
-        let dead_hosts: HashSet<String> =
-            self.addresses.iter().filter(|(_, a)| **a == target).map(|(h, _)| h.clone()).collect();
-        for h in &dead_hosts {
-            self.addresses.remove(h);
-        }
-        let dead_names: Vec<String> = self
-            .services
-            .iter()
-            .filter(|(_, (host, _, source))| dead_hosts.contains(host) || *source == target)
-            .map(|(n, _)| n.clone())
-            .collect();
-        for n in dead_names {
-            self.names.remove(&n);
-            self.services.remove(&n);
-            self.heard.remove(&n);
-        }
-    }
-
-    pub fn questions(&self) -> Vec<(String, u16)> {
-        let mut missing: Vec<&String> = self.names.iter().filter(|n| !self.services.contains_key(*n)).collect();
-        missing.sort();
-        let mut q = vec![(self.type_name.clone(), TYPE_PTR)];
-        q.extend(missing.into_iter().map(|n| (n.clone(), TYPE_SRV)));
-        q
-    }
-
-    /// {address: port}, once per address, of those announced within `within`;
-    /// the instance heard last stands for an address.
-    pub fn devices(&self, within: Duration) -> HashMap<Ipv6Addr, u16> {
-        self.recent_devices(within).into_iter().map(|(a, (_, p))| (a, p)).collect()
-    }
-
-    pub(crate) fn recent_devices(&self, within: Duration) -> HashMap<Ipv6Addr, (Instant, u16)> {
-        let now = Instant::now();
-        let mut latest: HashMap<Ipv6Addr, (Instant, u16)> = HashMap::new();
-        for name in &self.names {
-            let Some((host, port, source)) = self.services.get(name) else { continue };
-            let heard = self.heard.get(name).copied().unwrap_or(now - within - Duration::from_secs(1));
-            if now.duration_since(heard) > within {
-                continue;
-            }
-            let address = self.addresses.get(host).copied().unwrap_or(*source);
-            match latest.get(&address) {
-                Some((h, _)) if *h >= heard => {}
-                _ => {
-                    latest.insert(address, (heard, *port));
-                }
-            }
-        }
-        latest
-    }
-}
+mod cache;
+pub use cache::Instances;
 
 fn record(out: &mut Vec<u8>, name: &str, rtype: u16, rclass: u16, ttl: u32, rdata: &[u8]) {
     encode_name(name, out);
@@ -503,6 +413,7 @@ pub async fn announce(
     let names = service.names();
     let host = service.host_name.to_lowercase();
     let mut last_announce: Option<Instant> = None;
+    let mut repeat_at: Option<Instant> = None;
     let mut last_reply: Option<Instant> = None;
     let mut recent: HashMap<(SocketAddr, bool), Instant> = HashMap::new();
     let mut link = LinkRetry::default();
@@ -518,15 +429,21 @@ pub async fn announce(
             }
             continue;
         }
-        if last_announce.is_none_or(|t| t.elapsed() >= ANNOUNCE_PERIOD) {
+        let repeat = repeat_at.is_some_and(|at| Instant::now() >= at);
+        if repeat || last_announce.is_none_or(|t| t.elapsed() >= ANNOUNCE_PERIOD) {
+            repeat_at = None;
             send(&mut sock, &announcement, group(index), index, &mut link).await;
             last_announce = Some(Instant::now());
             if link.paused() {
                 continue;
             }
         }
+        // Do not sleep inside the listener: address changes, replies and stop
+        // may all race the second announcement.
+        let remaining = last_announce.map_or(ANNOUNCE_PERIOD, |t| ANNOUNCE_PERIOD.saturating_sub(t.elapsed()));
+        let wait = repeat_at.map_or(remaining, |at| remaining.min(at.saturating_duration_since(Instant::now())));
         let got = tokio::select! {
-            r = tokio::time::timeout(ANNOUNCE_PERIOD, sock.recv_from(&mut buf)) => r,
+            r = tokio::time::timeout(wait, sock.recv_from(&mut buf)) => r,
             _ = stop.changed() => break,
             r = async {
                 match address.as_mut() {
@@ -552,10 +469,9 @@ pub async fn announce(
                         }
                     }
                     send(&mut sock, &announcement, group(index), index, &mut link).await;
-                    // A second copy, as for any announcement (RFC 6762 8.3).
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    send(&mut sock, &announcement, group(index), index, &mut link).await;
-                    last_announce = Some(Instant::now());
+                    let now = Instant::now();
+                    repeat_at = Some(now + Duration::from_millis(150));
+                    last_announce = Some(now);
                 }
                 if r.is_err() {
                     // Nobody will tell of another address: keep this one.
@@ -596,17 +512,19 @@ pub async fn announce(
             continue;
         }
         link.works(index);
-        log::info!(
+        log::debug!(
             "mdns: {} asked for {}{}",
             src.ip(),
             asked.iter().map(|(n, t)| format!("{n} (type {t})")).collect::<Vec<_>>().join(", "),
             if any_qu { " (QU)" } else { "" }
         );
         let address_only = asked.iter().all(|(n, t)| *n == host && (*t == TYPE_A || *t == TYPE_AAAA));
-        let reply = if address_only {
-            service.address_response(&asked.iter().map(|(_, t)| *t).collect())
+        let address_packet;
+        let reply: &[u8] = if address_only {
+            address_packet = service.address_response(&asked.iter().map(|(_, t)| *t).collect());
+            &address_packet
         } else {
-            announcement.clone()
+            &announcement
         };
         let now = Instant::now();
         if any_qu {
@@ -617,13 +535,16 @@ pub async fn announce(
                     recent.retain(|_, t| now.duration_since(*t) < MIN_REPLY_GAP);
                 }
                 if recent.len() < MAX_RECENT_QU_REPLIES {
-                    send(&mut sock, &reply, target, index, &mut link).await;
+                    send(&mut sock, reply, target, index, &mut link).await;
                     recent.insert(key, now);
                 }
             }
         }
-        if last_reply.is_none_or(|t| now.duration_since(t) >= MIN_REPLY_GAP) {
-            send(&mut sock, &reply, group(index), index, &mut link).await;
+        // Older peers still need a multicast copy. A full announcement
+        // just sent already serves that purpose, but not an address-only reply.
+        let covered = any_qu && !address_only && last_announce.is_some_and(|t| now.duration_since(t) < MIN_REPLY_GAP);
+        if !covered && last_reply.is_none_or(|t| now.duration_since(t) >= MIN_REPLY_GAP) {
+            send(&mut sock, reply, group(index), index, &mut link).await;
             last_reply = Some(now);
             if !address_only {
                 last_announce = Some(now);
@@ -740,6 +661,50 @@ fn query_mode_for_step(step: u64, has_ephemeral: bool) -> QueryMode {
     }
 }
 
+/// Keep Windows' 5353, ephemeral and multicast fallbacks. Only the second
+/// 5353 slot may be borrowed, and only after replies on the private socket.
+#[derive(Default)]
+struct QueryPacing {
+    misses: u8,
+    replies: bool,
+    private_hits: u8,
+}
+
+impl QueryPacing {
+    fn note(&mut self, relevant: bool, private: bool) {
+        if relevant {
+            self.replies = true;
+            self.misses = 0;
+            if private { self.private_hits = self.private_hits.saturating_add(1).min(3); }
+        }
+    }
+
+    fn mode(&self, step: u64, private: bool) -> QueryMode {
+        if private && self.private_hits >= 2 && step % 4 == 2 {
+            QueryMode::QuEphemeral
+        } else {
+            query_mode_for_step(step, private)
+        }
+    }
+
+    fn sent(&mut self) {
+        if !std::mem::take(&mut self.replies) {
+            self.misses = self.misses.saturating_add(1);
+            if self.misses >= 4 { self.private_hits = 0; }
+        }
+    }
+
+    fn wait(&self, age: Option<Duration>, bulk: bool) -> Duration {
+        // Never delay a first question or the initial 8 s wake window.
+        if self.misses < 16 || bulk || age.is_none() {
+            next_query(age, bulk)
+        } else {
+            let scale = if self.misses < 24 { 2 } else { 4 };
+            (QUERY_PERIOD * scale).saturating_sub(age.unwrap_or_default())
+        }
+    }
+}
+
 /// Asks one interface for a service type and keeps what answers.
 pub struct Browser {
     pub instances: Instances,
@@ -750,6 +715,7 @@ pub struct Browser {
     forwarded: broadcast::Receiver<ForwardedResponse>,
     last_asked: Option<Instant>,
     query_step: u64,
+    pacing: QueryPacing,
     link: LinkRetry,
     buf: Vec<u8>,
     eph_buf: Vec<u8>,
@@ -768,6 +734,7 @@ impl Browser {
             forwarded: response_bus().subscribe(),
             last_asked: None,
             query_step: 0,
+            pacing: QueryPacing::default(),
             link: LinkRetry::default(),
             buf: vec![0; MAX_PACKET],
             eph_buf: vec![0; MAX_PACKET],
@@ -779,6 +746,7 @@ impl Browser {
     /// forget the old one.
     pub fn set_own(&mut self, own: Ipv6Addr, old: Option<Ipv6Addr>) {
         self.own = Some(own);
+        self.reset_pacing();
         self.instances.drop_address(own);
         if let Some(o) = old {
             self.instances.drop_address(o);
@@ -796,6 +764,12 @@ impl Browser {
             }
             self.eph_sock = open_ephemeral_socket_on(self.index, Some(own)).ok();
         }
+    }
+
+    pub(crate) fn reset_pacing(&mut self) {
+        self.query_step = 0;
+        self.last_asked = None;
+        self.pacing = QueryPacing::default();
     }
 
     pub fn own(&self) -> Option<Ipv6Addr> {
@@ -820,13 +794,16 @@ impl Browser {
             return;
         }
         if was_paused {
+            self.reset_pacing();
             let live_own = crate::netif::link_local_address(self.index).or(self.own);
             self.eph_sock = open_ephemeral_socket_on(self.index, live_own).ok();
         }
-        if next_query(self.last_asked.map(|t| t.elapsed()), bulk).is_zero() {
-            self.last_asked = Some(Instant::now());
-            let qs = self.instances.questions();
-            let mode = query_mode_for_step(self.query_step, self.eph_sock.is_some());
+        if self.pacing.wait(self.last_asked.map(|t| t.elapsed()), bulk).is_zero() {
+            let now = Instant::now();
+            self.last_asked = Some(now);
+            let qs = self.instances.questions_at(now, self.query_step as usize);
+            let mode = self.pacing.mode(self.query_step, self.eph_sock.is_some());
+            self.pacing.sent();
             self.query_step = self.query_step.wrapping_add(1);
             let (packet, use_eph) = match mode {
                 QueryMode::Qu5353 => (query_qu(&qs), false),
@@ -857,7 +834,7 @@ impl Browser {
                 }
             }
         }
-        let wait = next_query(self.last_asked.map(|t| t.elapsed()), bulk).min(QUERY_PERIOD);
+        let wait = self.pacing.wait(self.last_asked.map(|t| t.elapsed()), bulk).min(QUERY_PERIOD);
         enum RecvEvent {
             Timeout,
             Sock(std::io::Result<(usize, SocketAddr)>),
@@ -894,6 +871,7 @@ impl Browser {
                 self.link.works(self.index);
                 if src.scope_id() == self.index && Some(*src.ip()) != self.own {
                     let any = self.instances.feed(&self.buf[..n], *src.ip());
+                    self.pacing.note(any, false);
                     self.heard += any as u64;
                 }
             }
@@ -906,6 +884,7 @@ impl Browser {
                 self.link.works(self.index);
                 if src.scope_id() == self.index && Some(*src.ip()) != self.own {
                     let any = self.instances.feed(&self.eph_buf[..n], *src.ip());
+                    self.pacing.note(any, true);
                     self.heard += any as u64;
                 }
             }
@@ -914,6 +893,7 @@ impl Browser {
                 if fwd_index == self.index && Some(src_ip) != self.own {
                     self.link.works(self.index);
                     let any = self.instances.feed(&packet, src_ip);
+                    self.pacing.note(any, false);
                     self.heard += any as u64;
                 }
             }
@@ -926,6 +906,20 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pacing_retains_all_fallbacks_and_recovers_after_silence() {
+        let mut p = QueryPacing::default();
+        for _ in 0..24 { p.sent(); }
+        assert_eq!(p.wait(None, false), Duration::ZERO);
+        assert_eq!(p.wait(Some(Duration::ZERO), false), Duration::from_secs(2));
+        p.note(true, true);
+        assert_eq!(p.wait(Some(Duration::ZERO), false), QUERY_PERIOD);
+        p.note(true, true);
+        assert_eq!(p.mode(2, true), QueryMode::QuEphemeral);
+        assert_eq!(p.mode(2, false), QueryMode::Qu5353);
+        assert_eq!(p.mode(0, true), QueryMode::Qu5353);
+        assert_eq!(p.mode(3, true), QueryMode::Qm5353);
+    }
 
     #[test]
     fn drop_address_forgets_own_old_address() {

@@ -890,7 +890,7 @@ impl Ui {
             push(r.from.clone());
             push(r.to.clone());
         }
-        for d in &self.state.devices {
+        for d in &self.state.raw_peers {
             let Some(obj) = d.as_object() else { continue };
             let flag = |k: &str| obj.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
             if flag("forAsk") || flag("stale") {

@@ -67,7 +67,11 @@ impl Ui {
         })
         .detach()
     }
-    pub fn apply(&mut self, state: Snapshot) {
+    pub fn apply(&mut self, mut state: Snapshot) {
+        state.raw_peers=state.devices.clone();
+        if self.page!=Settings && !state.links.groups.is_empty(){
+            state.devices=linked::cards(&state.links,&state.raw_peers,&state.ignored_links);
+        }
         if !self.demo {
             self.still=self.frozen || state.reduced_motion;
             if self.still {
@@ -140,7 +144,7 @@ impl Ui {
             self.mode = state.view;
         }
         if self.plugin_peer.as_ref().is_some_and(|(protocol,id,_,_)|
-            !state.devices.iter().any(|v|v["id"]==id.as_str() && v["protocol"]==protocol.as_str() && v["stale"]!=true && v["forAsk"]!=true)) {self.plugin_peer=None;}
+            !state.raw_peers.iter().any(|v|v["id"]==id.as_str() && v["protocol"]==protocol.as_str() && v["stale"]!=true && v["forAsk"]!=true)) {self.plugin_peer=None;}
         motion::sync(&mut self.tracks, &state.devices);
         self.state = state
     }
@@ -179,20 +183,29 @@ impl Ui {
     }
     pub fn device(&self, d: Div, i: usize, peer: &Value, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = peer["id"].as_str().unwrap_or("").to_owned();
+        let group=peer["group"].as_str().map(str::to_owned);
+        let cancel_id=peer["rawId"].as_str().unwrap_or(&id).to_owned();
+        let suggested=peer["suggested"]==true;
+        let source=peer.clone();
+        let drop_source=source.clone();
+        let menu_group=group.clone();
+        let drop_group=group.clone();
         let target = id.clone();
         let menu_id=id.clone();
         let protocol=peer["protocol"].as_str().unwrap_or_default().to_string();
         let hover_id = id.clone();
         let busy = peer["canCancel"] == true;
-        let available = peer["forAsk"] != true && peer["stale"] != true && peer["unsupported"] != true;
+        let available = group.is_some() || peer["presence"]!="offline" && peer["forAsk"] != true && peer["stale"] != true && peer["unsupported"] != true;
         press(d.when(available && !busy,|d|d.drag_over::<ExternalPaths>(|s,_,_,_|{
             s.rounded(px(10.)).bg(rgb(TINT)).border_color(rgb(TEAL))
-        })), 5000 + i, cx, move |s, _, _| {
+        })), 5000 + i, cx, move |s, _, cx| {
             if busy {
                 s.dispatch(Action::Transfer(
                     "arm_or_cancel_transfer",
-                    json!({"deviceId":id}),
+                    json!({"deviceId":cancel_id}),
                 ))
+            } else if suggested {s.link_from(&source,cx)} else if let Some(group)=&group {
+                s.link_send(group.clone(),None)
             } else if available {
                 if s.state.files.is_empty() {
                     s.pick(Some(id.clone()))
@@ -205,7 +218,11 @@ impl Ui {
             }
         })
         .on_mouse_down(MouseButton::Right,cx.listener(move|s,e:&MouseDownEvent,_,cx|{
-            if available {
+            if let Some(group)=&menu_group {
+                s.edit_group(group,cx);
+                cx.stop_propagation();
+                cx.notify()
+            } else if available {
                 s.plugin_peer=Some((protocol.clone(),menu_id.clone(),e.position.x.into(),e.position.y.into()));
                 cx.stop_propagation();
                 cx.notify()
@@ -219,7 +236,13 @@ impl Ui {
         }))
         .on_drop(cx.listener(move |s, drop: &ExternalPaths, _, cx| {
             cx.stop_propagation();
-            if available && !busy {
+            if suggested && !busy {
+                s.stage_files(Self::paths(drop));
+                s.link_from(&drop_source,cx);
+                cx.notify()
+            } else if let Some(group)=&drop_group {
+                if !busy {s.link_send(group.clone(),Some(Self::paths(drop)));cx.notify();}
+            } else if available && !busy {
                 s.dispatch(Action::Transfer(
                     "send_to_devices",
                     json!({"deviceIds":[target],"files":Self::paths(drop)}),
@@ -278,7 +301,12 @@ impl Ui {
         }
     }
     pub fn note(&self, root: Div, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        if self.state.error.is_empty() {
+        let message = if self.state.error.is_empty() {
+            &self.state.link_notice
+        } else {
+            &self.state.error
+        };
+        if message.is_empty() {
             return root;
         }
         let y = if self.page == Main && skin::layout().header == skin::HeaderPosition::Bottom {
@@ -287,16 +315,10 @@ impl Ui {
             41.
         };
         root.child(click(
-            panel(12., y, width - 24., 36., 7., 0xffeeee)
-                .occlude()
-                .child(txt(
-                    10.,
-                    17.,
-                    width - 60.,
-                    self.state.error.clone(),
-                    12.,
-                    RED,
-                ))
+            div().absolute().left(px(12.)).top(px(y)).w(px(width - 24.))
+                .bg(rgb(0xffeeee)).rounded(px(7.)).occlude()
+                .child(div().w(px(width - 60.)).m(px(10.)).text_size(px(12.))
+                    .line_height(px(16.)).text_color(rgb(RED)).child(message.clone()))
                 .child(icon(width - 40., 17., "\u{e711}", 10., RED)),
             901,
             cx,

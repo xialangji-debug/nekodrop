@@ -220,6 +220,21 @@ fn receive_service(
     Err(reason.into())
 }
 
+// Some phones advertise before both characteristics are readable (#629).
+// Do not retry after negotiation starts: the receiver may already have acted.
+fn pair_ready(status: GattCommunicationStatus, has_read: bool, has_write: bool) -> bool {
+    status == GattCommunicationStatus::Success && has_read && has_write
+}
+
+#[test]
+fn gatt_pair_must_be_complete_and_from_a_successful_query() {
+    let ok = GattCommunicationStatus::Success;
+    assert!(pair_ready(ok, true, true));
+    assert!(!pair_ready(ok, true, false));
+    assert!(!pair_ready(ok, false, true));
+    assert!(!pair_ready(GattCommunicationStatus::Unreachable, true, true));
+}
+
 fn transmit(
     addr: u64,
     local: Ipv4Addr,
@@ -233,19 +248,27 @@ fn transmit(
     session.SetMaintainConnection(true)?;
     let cache = BluetoothCacheMode::Uncached;
     let service = receive_service(&device, cache, &job)?;
-    let chars = service
-        .GetCharacteristicsWithCacheModeAsync(cache)?
-        .get()?
-        .Characteristics()?;
-    let get = |id| {
-        chars
-            .clone()
-            .into_iter()
-            .find(|c| c.Uuid().ok() == Some(uuid(id)))
-            .ok_or("missing GATT characteristic")
-    };
-    let read = get(0x9897)?;
-    let write = get(0x9896)?;
+    let mut pair = None;
+    let mut reason = "mta_no_service";
+    for attempt in 0..3 {
+        job.check()?;
+        let result = service.GetCharacteristicsWithCacheModeAsync(cache)?.get()?;
+        let status = result.Status()?;
+        reason = service_failure(status);
+        if status == GattCommunicationStatus::Success {
+            let chars = result.Characteristics()?;
+            let get = |id| chars.clone().into_iter().find(|c| c.Uuid().ok() == Some(uuid(id)));
+            let (read, write) = (get(0x9897), get(0x9896));
+            if pair_ready(status, read.is_some(), write.is_some()) {
+                pair = read.zip(write);
+                break;
+            }
+        } else if status != GattCommunicationStatus::Unreachable {
+            break;
+        }
+        if attempt < 2 { thread::sleep(Duration::from_millis(350)); }
+    }
+    let (read, write) = pair.ok_or(reason)?;
     // A phone stays busy for a moment after a cancelled transfer.
     let until = Instant::now() + Duration::from_secs(6);
     let peer: Value = loop {

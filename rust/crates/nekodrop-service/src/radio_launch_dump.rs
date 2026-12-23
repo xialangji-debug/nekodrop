@@ -131,6 +131,7 @@ mod tests {
         assert!(a[0].contains("supported="));
         assert!(a.iter().any(|l| l.contains("8086:E440")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio.exe")));
+        assert!(a.iter().any(|l| l.contains("nekodrop-radio-iwm.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-mt.exe")));
         assert!(a.iter().any(|l| l.contains("nekodrop-radio-rtw89.exe")));
     }

@@ -76,7 +76,7 @@ impl Ui {
     pub(super) fn target_card(&self, cards: Div, y: f32, cx: &mut Context<Self>) -> Div {
         let draft = &self.prefs.general.targets;
         let list = draft.current(&self.state.default_devices);
-        let nearby = candidates(&self.state.devices, &list);
+        let nearby = candidates(&self.state.raw_peers, &list);
         let pick = nearby
             .iter()
             .find(|t| draft.choice.as_ref().is_some_and(|v| v.same(t)))

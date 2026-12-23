@@ -247,7 +247,9 @@ pub fn run_from_args(raw_args: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    rt.block_on(run_async(raw_args))
+    let code = rt.block_on(run_async(raw_args));
+    log::logger().flush();
+    code
 }
 
 async fn run_async(raw_args: Vec<String>) -> ExitCode {
@@ -271,6 +273,10 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if std::env::current_exe().is_ok_and(|exe| exe.with_file_name("lan-share-only").is_file()) {
+        eprintln!("AirDrop unavailable on this adapter");
+        return ExitCode::FAILURE;
+    }
     crate::common::logger::init(args.trace);
     identity::log_apple();
     let events = Events::stdout();
@@ -356,6 +362,8 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         let iface = args.iface.clone();
         let loopback = args.loopback;
         tokio::spawn(async move {
+            let subscription = (!loopback).then(netif::subscribe).flatten();
+            let mut last_tick = std::time::SystemTime::now();
             let mut current: Option<(u32, Ipv6Addr)> = None;
             let mut next_bind = Instant::now();
             let mut missing = false;
@@ -363,7 +371,13 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
                 if *stop_rx.borrow() {
                     break;
                 }
+                let resumed = last_tick.elapsed().map_or(true, |d| d > Duration::from_secs(15));
+                last_tick = std::time::SystemTime::now();
                 let found = observed_link(current, find_link(loopback, &iface), &mut missing);
+                if resumed && found == current && found.is_some() {
+                    looking.lock().await.resumed();
+                    next_bind = Instant::now();
+                }
                 if let (Some((idx, addr)), Some((cur_idx, _))) = (found, current) {
                     if idx == cur_idx && found != current {
                         looking.lock().await.local_address_changed(addr);
@@ -392,15 +406,21 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
                         receiving.lock().await.start(idx, addr);
                     }
                 }
+                let poll = if subscription.is_some() && current.is_some() && !missing {
+                    Duration::from_secs(3)
+                } else { LINK_POLL };
                 tokio::select! {
-                    _ = tokio::time::sleep(LINK_POLL) => {}
+                    _ = tokio::time::sleep(poll) => {}
+                    _ = netif::changed(), if subscription.is_some() => {
+                        tokio::time::sleep(Duration::from_millis(75)).await;
+                    }
                     _ = stop_rx.changed() => break,
                 }
             }
         })
     };
 
-    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+    let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
     std::thread::Builder::new()
         .name("stdin".into())
         .spawn(move || {
@@ -408,7 +428,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
             for line in stdin.lock().lines() {
                 match line {
                     Ok(l) => {
-                        if line_tx.send(l).is_err() {
+                        if line_tx.blocking_send(l).is_err() {
                             break;
                         }
                     }
@@ -510,9 +530,14 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     }
 
     let _ = stop_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), link_task).await;
+    let mut link_task = link_task;
+    if tokio::time::timeout(Duration::from_secs(2), &mut link_task).await.is_err() {
+        link_task.abort();
+        let _ = link_task.await;
+    }
     looking.lock().await.look(false).await;
     receiving.lock().await.stop(None).await;
+    events.drain().await;
     ExitCode::SUCCESS
 }
 

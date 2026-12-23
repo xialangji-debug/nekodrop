@@ -394,11 +394,15 @@ impl AppleId {
 
     /// Whether a sender's record belongs to the owner or a contact.
     pub fn is_contact(&self, sender_record: Option<&[u8]>) -> bool {
+        self.contact_with(self.record().as_deref(), sender_record)
+    }
+
+    fn contact_with(&self, own_record: Option<&[u8]>, sender_record: Option<&[u8]>) -> bool {
         let Some(sr) = sender_record.filter(|r| !r.is_empty()) else {
             return false;
         };
         if let (Some(own), Some(theirs)) =
-            (self.record().as_deref().and_then(alt_dsid), alt_dsid(sr))
+            (own_record.and_then(alt_dsid), alt_dsid(sr))
         {
             if own == theirs {
                 return true;
@@ -499,6 +503,22 @@ pub fn alt_dsid(blob: &[u8]) -> Option<String> {
     });
     re.captures(blob)
         .map(|c| String::from_utf8_lossy(&c[1]).into_owned())
+}
+
+/// Per-request snapshot. A record renewal cannot switch identity between
+/// the contact check and the response. Never cache a permission decision
+/// across requests or fall back to stale contact files on a read error.
+#[derive(Default)]
+pub(crate) struct Snapshot {
+    pub(crate) record: Option<Vec<u8>>,
+    pub(crate) contact: bool,
+}
+
+pub(crate) fn snapshot(sender: Option<&[u8]>) -> Option<Snapshot> {
+    let Some(id) = apple() else { return Some(Snapshot::default()) };
+    let record = id.record();
+    let contact = id.contact_with(record.as_deref(), sender);
+    (contact || !id.contacts_only).then_some(Snapshot { record, contact })
 }
 
 /// Whether the receiver answers this sender: always for Everyone; for

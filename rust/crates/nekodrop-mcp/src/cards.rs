@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(status(&s, Some(&w))["local_airdrop_stored"], true);
         let s = json!({"windows_evidence":{"net_devices":{"rows":[{"hardwareId":"PCI\\VEN_8086&DEV_A370","secret":"hidden"}]}}});
         let inventory = identify(&s).unwrap();
-        assert_eq!(inventory["network_adapters"][0]["assessment"]["issue"], 659);
+        assert_eq!(inventory["network_adapters"][0]["assessment"]["backend"], "iwmradio");
         assert!(!inventory.to_string().contains("hidden"));
     }
 }

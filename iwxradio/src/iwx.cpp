@@ -8,6 +8,7 @@
  * by side.
  */
 #include "iwx.h"
+#include "iwx_mld_cmd.h"
 
 #include "plat.h"
 
@@ -1547,8 +1548,10 @@ int IwxDevice::nvm_get() {
                            sizeof(cmd), true, &resp);
   if (err) return err;
   const auto *pkt = reinterpret_cast<const iwx_rx_packet *>(resp.data());
+  /* Linux fw/api/nvm-reg.h: v3 through v5 share the prefix through
+   * regulatory.lar_enabled. We never index the variable channel profile. */
   const size_t want = v4 ? sizeof(iwx_nvm_get_info_rsp) : sizeof(iwx_nvm_get_info_rsp_v3);
-  if (iwx_rx_packet_payload_len(pkt) != want) return EIO;
+  if (iwx_rx_packet_payload_len(pkt) < want) return EIO;
   const auto *rsp = reinterpret_cast<const iwx_nvm_get_info_rsp *>(pkt->data);
   _nvm_tx_ant = static_cast<uint8_t>(le32toh(rsp->phy_sku.tx_chains));
   _nvm_rx_ant = static_cast<uint8_t>(le32toh(rsp->phy_sku.rx_chains));
@@ -1590,6 +1593,10 @@ int IwxDevice::update_mcc(const std::string &alpha2, int source, std::string *go
   if (pkt->hdr.group_id & IWX_CMD_FAILED_MSK) return EIO;
   const size_t plen = iwx_rx_packet_payload_len(pkt);
   const uint8_t mcc_notif_ver = _fw.notif_version(IWX_LONG_GROUP, IWX_MCC_UPDATE_CMD);
+  /* Linux fw/api/nvm-reg.h: channels starts at byte 20 in v4 and 24 in
+   * v8. c107 v10 uses the v8 prefix. Ignore bytes after the declared list. */
+  static_assert(offsetof(iwx_mcc_update_resp, channels) == 20);
+  static_assert(offsetof(iwx_mcc_update_resp_v8, channels) == 24);
   const bool v8 = mld_path() && mcc_notif_ver != IWX_FW_CMD_VER_UNKNOWN && mcc_notif_ver >= 8;
   uint32_t status = 0, n = 0;
   uint16_t mcc = 0;
@@ -1599,7 +1606,7 @@ int IwxDevice::update_mcc(const std::string &alpha2, int source, std::string *go
     if (plen < sizeof(iwx_mcc_update_resp_v8)) return EIO;
     const auto *r = reinterpret_cast<const iwx_mcc_update_resp_v8 *>(pkt->data);
     n = le32toh(r->n_channels);
-    if (plen != sizeof(*r) + n * sizeof(uint32_t)) return EIO;
+    if (n > (plen - sizeof(*r)) / sizeof(uint32_t)) return EIO;
     status = le32toh(r->status);
     mcc = le16toh(r->mcc);
     resp_source = r->source_id;
@@ -1608,7 +1615,7 @@ int IwxDevice::update_mcc(const std::string &alpha2, int source, std::string *go
     if (plen < sizeof(iwx_mcc_update_resp)) return EIO;
     const auto *r = reinterpret_cast<const iwx_mcc_update_resp *>(pkt->data);
     n = le32toh(r->n_channels);
-    if (plen != sizeof(*r) + n * sizeof(uint32_t)) return EIO;
+    if (n > (plen - sizeof(*r)) / sizeof(uint32_t)) return EIO;
     status = le32toh(r->status);
     mcc = le16toh(r->mcc);
     resp_source = r->source_id;
@@ -1770,20 +1777,18 @@ bool IwxDevice::bz_peer_drop(unsigned slot) {
  * is an 802.11 density step (6 = 8 us), the pair mld_sta_cfg_ap uses for its own
  * peer. Left at zero, the firmware chains nothing into an A-MPDU. */
 int IwxDevice::bz_peer_sta_cfg(unsigned sta, const uint8_t peer[6], bool tx_agg) {
-  iwx_sta_cfg_cmd_v2 cmd{};
-  cmd.sta_id = htole32(sta);
-  cmd.link_id = htole32(0);
-  std::memcpy(cmd.peer_mld_address, peer, 6);
-  std::memcpy(cmd.peer_link_address, peer, 6);
-  cmd.station_type = htole32(IWX_STATION_TYPE_PEER);
-  if (tx_agg) {
-    cmd.tx_ampdu_max_size = htole32(3u); /* 64 KiB (exponent 3) */
-    cmd.tx_ampdu_spacing = htole32(6u);  /* 8 us (density 6) */
-  }
-  const uint8_t ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD);
-  const size_t sz =
-      (ver != IWX_FW_CMD_VER_UNKNOWN && ver > 1) ? sizeof(iwx_sta_cfg_cmd_v2) : sizeof(iwx_sta_cfg_cmd_v1);
-  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, sz, false, nullptr);
+  const auto ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD);
+  return mld_cmd::station(ver, 0, [&](auto &cmd, size_t size) {
+    cmd.sta_id = htole32(sta);
+    std::memcpy(cmd.peer_mld_address, peer, 6);
+    std::memcpy(cmd.peer_link_address, peer, 6);
+    cmd.station_type = htole32(IWX_STATION_TYPE_PEER);
+    if (tx_agg) {
+      cmd.tx_ampdu_max_size = htole32(3u); /* 64 KiB (exponent 3) */
+      cmd.tx_ampdu_spacing = htole32(6u);  /* 8 us (density 6) */
+    }
+    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, size, false, nullptr);
+  });
 }
 
 /* Slot of `peer` in _bz_peers, adding its station (evicting the least
@@ -3063,30 +3068,32 @@ int IwxDevice::disable_queue(uint8_t sta_id, uint8_t tid) {
 }
 
 int IwxDevice::mld_mac_cmd(uint32_t action, const uint8_t *address) {
-  iwx_mac_config_cmd cmd{};
-  cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(0, 0));
-  cmd.action = htole32(action);
-  if (action != IWX_FW_CTXT_ACTION_REMOVE) {
-    /* MLD firmware has no IBSS (Linux mld dropped it): --mac-type ibss stays a
-     * listener; sta gives the BSS_STA context Linux sends unassociated
-     * authentication frames from. */
-    if (action == IWX_FW_CTXT_ACTION_ADD && _opt.mac_type != MacType::Listener)
-      _log(_opt.mac_type == MacType::Sta ? "Bz listener MAC as BSS_STA (--mac-type sta)"
-                                         : "Bz: --mac-type ibss is not supported, using listener");
-    cmd.mac_type = htole32(_opt.mac_type == MacType::Sta ? IWX_FW_MAC_TYPE_BSS_STA
-                                                         : IWX_FW_MAC_TYPE_LISTENER);
-    std::memcpy(cmd.local_mld_addr, address ? address : _address.data(), 6);
-    /* No PROMISC on Bz: with it the firmware hands every ACK to the host and
-     * neither matches them to its own unicast nor acknowledges frames for us
-     * (every unicast ends in LONG_LIMIT). CONTROL_AND_MGMT is what lets the
-     * AWDL action frames (foreign BSSID) through. */
-    cmd.filter_flags = htole32(IWX_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT |
-                               IWX_MAC_CFG_FILTER_ACCEPT_GRP |
-                               IWX_MAC_CFG_FILTER_ACCEPT_BEACON);
-    cmd.he_support = htole16(1);
-  }
-  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD),
-                  &cmd, sizeof(cmd), late_listener(), nullptr);
+  const auto ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD);
+  return mld_cmd::mac(ver, [&](auto cmd) {
+    cmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(0, 0));
+    cmd.action = htole32(action);
+    if (action != IWX_FW_CTXT_ACTION_REMOVE) {
+      /* MLD firmware has no IBSS (Linux mld dropped it): --mac-type ibss stays a
+       * listener; sta gives the BSS_STA context Linux sends unassociated
+       * authentication frames from. */
+      if (action == IWX_FW_CTXT_ACTION_ADD && _opt.mac_type != MacType::Listener)
+        _log(_opt.mac_type == MacType::Sta ? "Bz listener MAC as BSS_STA (--mac-type sta)"
+                                           : "Bz: --mac-type ibss is not supported, using listener");
+      cmd.mac_type = htole32(_opt.mac_type == MacType::Sta ? IWX_FW_MAC_TYPE_BSS_STA
+                                                           : IWX_FW_MAC_TYPE_LISTENER);
+      std::memcpy(cmd.local_mld_addr, address ? address : _address.data(), 6);
+      /* No PROMISC on Bz: with it the firmware hands every ACK to the host and
+       * neither matches them to its own unicast nor acknowledges frames for us
+       * (every unicast ends in LONG_LIMIT). CONTROL_AND_MGMT is what lets the
+       * AWDL action frames (foreign BSSID) through. */
+      cmd.filter_flags = htole32(IWX_MAC_CFG_FILTER_ACCEPT_CONTROL_AND_MGMT |
+                                 IWX_MAC_CFG_FILTER_ACCEPT_GRP |
+                                 IWX_MAC_CFG_FILTER_ACCEPT_BEACON);
+      cmd.he_support = 1;
+    }
+    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD),
+                    &cmd, sizeof(cmd), late_listener(), nullptr);
+  });
 }
 
 int IwxDevice::mld_link_add() {
@@ -3167,15 +3174,13 @@ int IwxDevice::mld_link_modify(bool active, uint32_t modify_mask, const uint8_t 
 }
 
 int IwxDevice::mld_add_monitor_sta() {
-  iwx_sta_cfg_cmd_v2 cmd{};
-  cmd.sta_id = htole32(IWX_MONITOR_STA_ID);
-  cmd.link_id = htole32(0);
-  cmd.station_type = htole32(IWX_STATION_TYPE_BCAST_MGMT);
-  if (_fw.has_capa(IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT)) cmd.mfp = htole32(1);
-  const uint8_t ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD);
-  const size_t sz =
-      (ver != IWX_FW_CMD_VER_UNKNOWN && ver > 1) ? sizeof(iwx_sta_cfg_cmd_v2) : sizeof(iwx_sta_cfg_cmd_v1);
-  return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, sz, late_listener(), nullptr);
+  const auto ver = cmd_version(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD);
+  return mld_cmd::station(ver, 0, [&](auto &cmd, size_t size) {
+    cmd.sta_id = htole32(IWX_MONITOR_STA_ID);
+    cmd.station_type = htole32(IWX_STATION_TYPE_BCAST_MGMT);
+    if (_fw.has_capa(IWX_UCODE_TLV_CAPA_STA_EXP_MFP_SUPPORT)) cmd.mfp = htole32(1);
+    return send_cmd(IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD), &cmd, size, late_listener(), nullptr);
+  });
 }
 
 int IwxDevice::monitor_smart_fifo(uint32_t state) {

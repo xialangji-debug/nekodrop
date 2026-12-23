@@ -253,6 +253,10 @@ impl Ui {
         };
         d=at(0.,-40.,forms::WIDTH,viewport);
         let wifi = &self.state.wifi;
+        if wifi["lanOnly"] == true {
+            return pane(d.child(center(276., 120., 470., L::t("lan.network"), 14., INK))
+                .child(center(276., 150., 500., L::t("lan.hint"), 12., SUB)), 200.);
+        }
         let ssid = wifi["ssid"].as_str().unwrap_or_default();
         let connected = wifi["wifi"] == "connected";
         let retained = wifi["stationRetained"] == true;
@@ -468,8 +472,10 @@ fn localize_wifi_error(raw: &str) -> String {
     };
     let fix = |key: &str| format!("{}{}", L::t(key), L::t("wifi.unsupported.fix"));
     match reason.trim() {
+        "gcmp-256" => L::t("wifi.unsupported.gcmp256"),
         "tkip-group" => fix("wifi.unsupported.tkipGroup"),
-        "no-ccmp" | "tkip" => fix("wifi.unsupported.tkip"),
+        "no-ccmp" => fix("wifi.unsupported.noCcmp"),
+        "tkip" => fix("wifi.unsupported.tkip"),
         "wep-or-wpa" | "wep" => fix("wifi.unsupported.wep"),
         "enterprise" | "802.1x" => L::t("wifi.unsupported.enterprise"),
         "24ghz-only" | "2.4ghz-only" | "2.4ghz" => L::t("wifi.unsupported.24ghzOnly"),

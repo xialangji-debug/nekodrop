@@ -7,6 +7,7 @@
  * around them is replaced by plain structs.
  */
 #pragma once
+#include "airtime.h"
 #include "awdl_fcs.h"
 #include "awdl_rate.h"
 #include <vector>
@@ -271,7 +272,7 @@ inline bool ba_tx_session_idle(bool bulk, size_t waiting, unsigned queued, uint6
                                uint64_t now_us, uint64_t idle_us = kBaTxIdleEndUS) {
   if (bulk || waiting || queued) return false;
   const uint64_t since = last_agg_us > agreed_us ? last_agg_us : agreed_us;
-  return since && now_us - since >= idle_us;
+  return nd_ba_expired(since, now_us, idle_us);
 }
 
 /* Status 37 (REQUEST_DECLINED): the peer sends unaggregated and does not
@@ -308,7 +309,7 @@ inline size_t build_addba_response(uint8_t *out, const AddbaRequest &r, const ui
 constexpr uint64_t kBaRxIdleEndUS = 60000000;
 inline bool ba_rx_session_idle(uint64_t opened_us, uint64_t last_rx_us, uint64_t now_us) {
   const uint64_t since = last_rx_us > opened_us ? last_rx_us : opened_us;
-  return since && now_us >= since && now_us - since >= kBaRxIdleEndUS;
+  return nd_ba_expired(since, now_us, kBaRxIdleEndUS);
 }
 
 /* The 60 s idle RX BA retirement applies only to the single-peer station path
@@ -419,8 +420,8 @@ struct SameChannelProbe {
 constexpr uint64_t kResendWindowUS = 600000;
 constexpr unsigned kResendMaxAttempts = 120;
 constexpr uint64_t kTxStatusTimeoutUS = 1000000;
-constexpr uint64_t resend_backoff_us(unsigned attempts) {
-  return attempts <= 1U ? 0U : attempts == 2U ? 2000U : 5000U;
+inline uint64_t resend_backoff_us(unsigned attempts, unsigned probation = 0) {
+  return nd_retry_us(attempts, probation);
 }
 
 /* A completion can arrive out of order. An already finished entry may still
@@ -436,10 +437,10 @@ struct UnicastRetry {
     return !finished() && slot < 0 && now >= next_us;
   }
   constexpr bool expired(uint64_t now) const {
-    return attempts && (now - first_us >= kResendWindowUS || attempts >= kResendMaxAttempts);
+    return attempts && ((now >= first_us && now - first_us >= kResendWindowUS) || attempts >= kResendMaxAttempts);
   }
   constexpr bool status_missing(uint64_t now) const {
-    return slot >= 0 && now - sent_us >= kTxStatusTimeoutUS;
+    return slot >= 0 && now >= sent_us && now - sent_us >= kTxStatusTimeoutUS;
   }
 };
 

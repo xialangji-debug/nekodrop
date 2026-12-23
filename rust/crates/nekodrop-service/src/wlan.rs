@@ -14,6 +14,7 @@ pub struct WlanNetwork {
     pub bssid: String,
     pub channel: i32,
     pub security: String,
+    pub windows_gcmp256: bool,
     pub passphrase: Option<String>,
     pub psk_hex: Option<String>,
     pub open: bool,
@@ -149,7 +150,7 @@ pub fn parse_profile(xml: &str, name: &str) -> Option<SavedProfile> {
     match value(xml, "authentication")?.as_str() {
         "OWE" => p.open = true,
         "open" if value(xml, "encryption")? == "none" => p.open = true,
-        "WPA2PSK" | "WPAPSK" | "WPA3SAE" | "WPA3" => {
+        "WPA2PSK" | "WPAPSK" | "WPA3SAE" => {
             let (pass, psk) = extract_shared_key(xml)?;
             p.passphrase = pass;
             p.psk_hex = psk
@@ -182,12 +183,13 @@ pub fn profile_xml(p: &SavedProfile, auth: &str) -> Option<String> {
         if p.auto_connect { "auto" } else { "manual" }
     ))
 }
+/// Preflight only. A shared key lets the radio check the AP for CCMP-128.
 pub fn unjoinable(n: &WlanNetwork) -> Option<&'static str> {
     if n.open || n.passphrase.is_some() || n.psk_hex.is_some() {
         return None;
     }
     Some(match n.security.as_str() {
-        "WPA2-Enterprise" | "auth 3" | "auth 11" => "enterprise",
+        "WPA2-Enterprise" | "WPA3-Enterprise" | "auth 3" | "auth 11" => "enterprise",
         "WPA2-Personal" => "no-ccmp",
         "open" | "auth 2" | "auth 4" => "wep-or-wpa",
         "WPA3" => "WPA3",
@@ -231,6 +233,9 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     }
     let ba = accel as u8;
     let mut text=format!("ssid={}\r\nbssid={}\r\nchannel={}\r\ntap={tap}\r\nba={ba}\r\ntap_writers={ba}\r\nhe={}\r\n",n.ssid,n.bssid,n.channel,he as u8);
+    if n.windows_gcmp256 {
+        text.push_str("windows_gcmp256=1\r\n");
+    }
     if !mac.is_empty() {
         text += &format!("mac={mac}\r\n")
     }
@@ -450,6 +455,26 @@ pub fn current(read_key: bool, id: Option<Uuid>) -> Option<WlanNetwork> {
     current_with_access(read_key, id).0
 }
 
+// Windows reports the cipher of its current association, not the full RSN
+// suite list. A PSK or SAE network may also offer CCMP-128 to the radio.
+fn can_read_personal_key(auth: u32, cipher: u32) -> bool {
+    matches!(auth, 7 | 9) && matches!(cipher, 4 | 9)
+}
+
+#[test]
+fn windows_gcmp256_does_not_rule_out_a_ccmp_association() {
+    for auth in [7, 9] {
+        assert!(can_read_personal_key(auth, 9));
+        assert!(can_read_personal_key(auth, 4));
+        assert!(!can_read_personal_key(auth, 2));
+    }
+    // WPA3 Enterprise 192-bit (8) is distinct from SAE (9).
+    for auth in [1, 6, 8, 10, 11] {
+        assert!(!can_read_personal_key(auth, 4));
+        assert!(!can_read_personal_key(auth, 9));
+    }
+}
+
 pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetwork>, bool) {
     let mut denied = false;
     let network = interfaces()
@@ -480,14 +505,16 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                     1 => "open".into(),
                     7 => "WPA2-Personal".into(),
                     6 => "WPA2-Enterprise".into(),
-                    8 | 9 => "WPA3".into(),
+                    8 => "WPA3-Enterprise".into(),
+                    9 => "WPA3".into(),
                     10 => "OWE".into(),
                     _ => format!("auth {auth}"),
                 },
+                windows_gcmp256: cipher == 9,
                 open: matches!((auth, cipher), (1, 0) | (10, 4)),
                 ..Default::default()
             };
-            if read_key && matches!(auth, 7..=9) && cipher == 4 {
+            if read_key && can_read_personal_key(auth, cipher) {
                 if let Some((pass, psk)) = get_profile(i, &name(&b[8..520]), true)
                     .ok()
                     .and_then(|xml| extract_shared_key(&xml))
@@ -733,6 +760,7 @@ pub fn selftest() {
     n.passphrase = None;
     for (s, why) in [
         ("WPA2-Enterprise", "enterprise"),
+        ("WPA3-Enterprise", "enterprise"),
         ("open", "wep-or-wpa"),
         ("WPA2-Personal", "no-ccmp"),
     ] {
@@ -767,6 +795,7 @@ pub fn selftest() {
     )
     .unwrap()
     .replace("<authentication>WPA3SAE</authentication>", "<authentication>WPA3</authentication>");
+    assert!(parse_profile(&wpa3_xml, "enterprise").is_none());
     assert_eq!(
         extract_shared_key(&wpa3_xml),
         Some((Some("wpa3secret".into()), None))
@@ -783,6 +812,9 @@ pub fn selftest() {
         ..Default::default()
     };
     assert_eq!(sta_text(&station,"{TAP}",true,false,"AA").unwrap(),"ssid=Test\r\nbssid=00:11:22:33:44:55\r\nchannel=36\r\ntap={TAP}\r\nba=1\r\ntap_writers=1\r\nhe=0\r\nmac=AA\r\npassphrase=pass1234\r\n");
+    let mixed = WlanNetwork { windows_gcmp256: true, ..station.clone() };
+    assert_eq!(unjoinable(&mixed), None);
+    assert!(sta_text(&mixed, "tap", false, false, "").unwrap().contains("windows_gcmp256=1\r\n"));
     assert!(sta_text(&station, "bad\0", false, false, "").is_err());
     assert!(sta_text(&station, "tap", false, false, "bad\r").is_err());
     assert!(sta_text(

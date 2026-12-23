@@ -22,6 +22,7 @@
 #include "sta_device.h"
 #include "sta_mac_nat.h"
 #include "sta_tx_policy.h"
+#include "sta_rsn.h"
 #include "tap.h"
 #include "wpa3.h"
 
@@ -32,6 +33,7 @@ struct StaConfig {
   std::string passphrase; /* 8-63 characters, or empty with `psk_hex` or `open` */
   std::string psk_hex;    /* 64 hex digits */
   bool open = false;
+  bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
   std::string tap;        /* TAP adapter name or GUID; empty: the first */
   unsigned max_width = 80;
   /* Receive Block Ack sessions with the AP. Unset: the active backend
@@ -49,11 +51,33 @@ struct StaConfig {
   bool has_mac = false;
   uint8_t mac[6] = {};
 
-  /* key=value lines: ssid, bssid, channel, passphrase, psk, open, tap, width, ba, tap_writers, he, mac. */
+  /* key=value lines: ssid, bssid, channel, passphrase, psk, open, windows_gcmp256, tap, width, ba, tap_writers, he, mac. */
   bool load(const std::string &path, std::string &error);
 };
 
-class WifiStation {
+/* Beacon and probe response fields, independent of the radio and TAP. */
+struct WifiBeacon {
+  void parse(const uint8_t *f, size_t len);
+  bool offers_ccmp128() const { return _ap_rsn && _ap_pairwise == sta_rsn::Pairwise::Ccmp128; }
+  bool _ap_rsn = false, _ap_ht = false, _ap_vht = false, _ap_2ss = false, _ap_wmm = false;
+  sta_rsn::Pairwise _ap_pairwise = sta_rsn::Pairwise::Other;
+  bool _ap_mfpc = false, _ap_mfpr = false, _ap_bip_cmac = true, _ap_h2e_only = false;
+  bool _ap_rsn_any = false;      /* an RSN element at all, whatever its ciphers */
+  uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
+  uint32_t _ap_akms = 0; /* bit n: AKM 00-0F-AC:n offered */
+  uint16_t _ap_rsn_caps = 0;
+  std::vector<uint8_t> _ap_rsn_raw;
+  uint16_t _ap_capab = 0, _beacon_int = 100;
+  uint8_t _dtim = 1;
+  unsigned _ap_width = 20;
+  uint16_t _ap_ht_cap = 0, _ap_vht_mcs = 0xffff;
+  uint8_t _ap_ampdu = 0;
+  uint32_t _ap_vht_cap = 0;
+  sta_he::ApHe _ap_he;   /* from the beacon */
+  std::vector<uint8_t> _ap_rates;
+};
+
+class WifiStation : private WifiBeacon {
 public:
   using Logger = std::function<void(const std::string &)>;
   enum class State { Idle, Listening, Authenticating, Associating, Handshake, Running, Failed };
@@ -91,7 +115,7 @@ public:
   const char *state_name() const;
   /* Why the network's security cannot be joined ("" when it can or is not
    * known yet): "tkip-group" (WPA/WPA2 mixed: CCMP pairwise, TKIP group),
-   * "no-ccmp" (TKIP only) or "wep-or-wpa" (no RSN element: WEP or WPA1). */
+   * "gcmp-256" (requires GCMP-256), "no-ccmp" (no usable CCMP) or "wep-or-wpa" (no RSN element: WEP or WPA1). */
   const std::string &unsupported() const { return _unsupported; }
   TapAdapter &tap() { return _tap; }
   uint64_t rx_packets() const { return _rx_packets; }
@@ -198,15 +222,8 @@ private:
   Akm _akm = Akm::Psk;
   bool _pmf = false; /* management frame protection negotiated */
 
-  /* What the beacon told us. */
-  bool _beacon_seen = false, _ap_rsn = false, _ap_ht = false, _ap_vht = false, _ap_2ss = false, _ap_wmm = false;
-  bool _ap_pairwise_ccmp = true, _ap_mfpc = false, _ap_mfpr = false, _ap_bip_cmac = true, _ap_h2e_only = false;
-  bool _ap_rsn_any = false;      /* an RSN element at all, whatever its ciphers */
-  uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
+  bool _beacon_seen = false;
   std::string _unsupported;
-  uint32_t _ap_akms = 0; /* bit n: AKM 00-0F-AC:n offered */
-  uint16_t _ap_rsn_caps = 0;
-  std::vector<uint8_t> _ap_rsn_raw;
 
   /* SAE (WPA3-Personal) */
   enum class SaeStep : uint8_t { None, Committed, Confirmed };
@@ -222,15 +239,7 @@ private:
   unsigned _igtk_id = 4;
   uint64_t _igtk_ipn = 0;
   bool _igtk_valid = false, _igtk_in_fw_valid = false;
-  uint16_t _ap_capab = 0, _beacon_int = 100;
-  uint8_t _dtim = 1;
-  unsigned _ap_width = 20;
-  uint16_t _ap_ht_cap = 0, _ap_vht_mcs = 0xffff;
-  uint8_t _ap_ampdu = 0;
-  uint32_t _ap_vht_cap = 0;
-  sta_he::ApHe _ap_he;   /* from the beacon */
   bool _he_asked = false; /* the last association request carried HE Capabilities */
-  std::vector<uint8_t> _ap_rates;
 
   /* WPA2 */
   uint8_t _pmk[32] = {};

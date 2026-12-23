@@ -5,9 +5,9 @@ name: report-test
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['installer/report.ps1', '.github/report-fixture/**', '.github/workflows/report-test.yml']
+    paths: ['installer/install.ps1', 'installer/report.ps1', '.github/report-fixture/**', '.github/workflows/report-test.yml']
   push:
-    paths: ['installer/report.ps1', '.github/report-fixture/**', '.github/workflows/report-test.yml']
+    paths: ['installer/install.ps1', 'installer/report.ps1', '.github/report-fixture/**', '.github/workflows/report-test.yml']
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,11 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+      - name: Check adapter selection and LAN-only upgrades (no device changes)
+        shell: powershell
+        run: |
+          powershell -NoProfile -NonInteractive -File installer\install.ps1 -SelfTest
+          if ($LASTEXITCODE) { throw "install.ps1 -SelfTest exited $LASTEXITCODE" }
       - name: Fixture logs
         shell: pwsh
         run: |

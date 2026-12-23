@@ -91,9 +91,9 @@ impl Engine {
             addr: SocketAddr::new(from.to_canonical(), port),
             fingerprint: fp.into(),
         };
-        if old.is_none_or(|p| p.model != model || p.name != name) {
+        if old.is_none_or(|p| p.model != model || p.name != name || p.endpoint.https != https) {
             self.emit(
-                json!({"event":"peer","id":id,"name":name,"model":model,"protocol":PROTOCOL_NAME}),
+                json!({"event":"peer","id":id,"name":name,"model":model,"protocol":PROTOCOL_NAME,"pinnedTls":https}),
             );
         }
         let peer = Arc::new(Peer {

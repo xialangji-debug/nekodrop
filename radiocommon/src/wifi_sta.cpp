@@ -155,6 +155,7 @@ bool StaConfig::load(const std::string &path, std::string &error) {
     else if (k == "passphrase") passphrase = v;
     else if (k == "psk") psk_hex = v;
     else if (k == "open") open = v == "1" || v == "true";
+    else if (k == "windows_gcmp256") windows_gcmp256 = v == "1";
     else if (k == "tap") tap = v;
     else if (k == "width") max_width = static_cast<unsigned>(std::atoi(v.c_str()));
     else if (k == "ba") block_ack = v == "1";
@@ -303,17 +304,26 @@ const char *WifiStation::akm_name() const {
 std::string WifiStation::choose_akm() {
   _pmf = false;
   const auto has = [&](unsigned akm) { return (_ap_akms >> akm) & 1; };
+  if (_cfg.windows_gcmp256 && (!_beacon_seen || !offers_ccmp128())) {
+    if (_beacon_seen) _unsupported = "gcmp-256";
+    return "Windows used GCMP-256 and the AP has not advertised CCMP-128 for both group and pairwise traffic";
+  }
   if (_cfg.open) {
     _akm = Akm::None;
     if (_beacon_seen && _ap_rsn && has(18)) {
-      if (!_ap_pairwise_ccmp) return "the network does not offer CCMP";
+      if (_ap_pairwise != sta_rsn::Pairwise::Ccmp128) return "the network does not offer CCMP";
       _akm = Akm::Owe;
       _pmf = true;
     }
   } else if (!_beacon_seen || !_ap_rsn) {
     _akm = Akm::Psk; /* no beacon yet: try WPA2, as always */
-  } else if (!_ap_pairwise_ccmp) {
-    return "the network offers only TKIP, which is not supported";
+  } else if (_ap_pairwise != sta_rsn::Pairwise::Ccmp128) {
+    if (_ap_pairwise == sta_rsn::Pairwise::Gcmp256) {
+      _unsupported = "gcmp-256";
+      return "GCMP-256 without pairwise CCMP-128 is unsupported";
+    }
+    _unsupported = "no-ccmp";
+    return "the network does not offer pairwise CCMP-128";
   } else if (has(2)) {
     _akm = Akm::Psk;
     _pmf = _ap_mfpr; /* only where the network requires it: mixed networks stay as before */
@@ -392,7 +402,7 @@ void WifiStation::on_frame(const RxFrame &f) {
 
 /* ---------------------------------------------------------- management */
 
-void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
+void WifiBeacon::parse(const uint8_t *f, size_t len) {
   if (len < 36) return;
   _beacon_int = le16(f + 32);
   _ap_capab = le16(f + 34);
@@ -404,7 +414,8 @@ void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
   _ap_vht_cap = 0;
   _ap_vht_mcs = 0xffff;
   _ap_he = sta_he::ApHe{};
-  _ap_pairwise_ccmp = _ap_bip_cmac = true;
+  _ap_pairwise = sta_rsn::Pairwise::Other;
+  _ap_bip_cmac = true;
   _ap_mfpc = _ap_mfpr = _ap_h2e_only = false;
   _ap_akms = 0;
   _ap_rsn_caps = 0;
@@ -415,6 +426,7 @@ void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
     const uint8_t id = f[i], n = f[i + 1];
     if (i + 2 + n > len) break;
     const uint8_t *v = f + i + 2;
+    i += 2 + n; // A malformed payload invalidates only this IE.
     if (id == 1 || id == 50) _ap_rates.insert(_ap_rates.end(), v, v + n);
     else if (id == 5 && n >= 2) _dtim = v[1] ? v[1] : 1;
     else if (id == 48 && n >= 18) {
@@ -429,15 +441,18 @@ void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
       size_t o = 6;
       const unsigned npair = le16(v + o);
       o += 2;
-      _ap_pairwise_ccmp = false;
-      for (unsigned k = 0; k < npair && o + 4 <= n; k++, o += 4)
-        if (std::memcmp(v + o, kRsnOui, 3) == 0 && v[o + 3] == 4) _ap_pairwise_ccmp = true;
-      if (o + 2 <= n) {
-        const unsigned nakm = le16(v + o);
-        o += 2;
-        for (unsigned k = 0; k < nakm && o + 4 <= n; k++, o += 4)
-          if (std::memcmp(v + o, kRsnOui, 3) == 0 && v[o + 3] < 32) _ap_akms |= 1u << v[o + 3];
-      }
+      _ap_pairwise = sta_rsn::Pairwise::Other;
+      _ap_akms = 0;
+      if (npair > (n - o) / 4) continue;
+      const auto suites = v + o;
+      o += 4 * npair;
+      if (o + 2 > n) continue;
+      const unsigned nakm = le16(v + o);
+      o += 2;
+      if (nakm > (n - o) / 4) continue;
+      _ap_pairwise = sta_rsn::pairwise(suites, npair);
+      for (unsigned k = 0; k < nakm; k++, o += 4)
+        if (std::memcmp(v + o, kRsnOui, 3) == 0 && v[o + 3] < 32) _ap_akms |= 1u << v[o + 3];
       if (o + 2 <= n) {
         const uint16_t caps = le16(v + o);
         o += 2;
@@ -468,10 +483,14 @@ void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
                (v[4] == 0x00 || v[4] == 0x01)) {
       _ap_wmm = true;
     }
-    i += 2 + n;
   }
   for (uint8_t r : _ap_rates)
     if (r == 0xfb) _ap_h2e_only = true; /* BSS membership selector 123: SAE hash-to-element only */
+}
+
+void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
+  if (len < 36) return;
+  parse(f, len);
   if (!_beacon_seen) {
     _beacon_seen = true;
     std::string sec = "open";
@@ -1713,12 +1732,15 @@ void WifiStation::tick(uint64_t now_us) {
       if (!_cfg.open && _beacon_seen && !_ap_rsn && (_ap_capab & 0x10)) {
         /* Say which, for the service and the user (#97): a WPA/WPA2 mixed
          * router keeps TKIP as its group cipher although clients use CCMP. */
-        if (_ap_rsn_any && _ap_group_cipher == 2 && _ap_pairwise_ccmp) {
+        if (_ap_rsn_any && _ap_group_cipher == 2 && _ap_pairwise == sta_rsn::Pairwise::Ccmp128) {
           _unsupported = "tkip-group";
           fail("the network is WPA/WPA2 mixed (CCMP for us, TKIP for broadcasts); only CCMP is supported");
+        } else if (_ap_rsn_any && _ap_group_cipher == 9) {
+          _unsupported = "gcmp-256";
+          fail("GCMP-256 group traffic is unsupported; Concurrent needs CCMP-128");
         } else if (_ap_rsn_any) {
           _unsupported = "no-ccmp";
-          fail("the network offers TKIP only; only CCMP is supported");
+          fail("the network does not offer CCMP-128 for group traffic");
         } else {
           _unsupported = "wep-or-wpa";
           fail("the network uses WEP or WPA (version 1), which are not supported");

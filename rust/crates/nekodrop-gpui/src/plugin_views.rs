@@ -150,12 +150,12 @@ impl Ui {
             return root;
         };
         let actions = items(&self.state.peer_menu[id.as_str()]);
-        let Some(device)=self.state.devices.iter().find(|v|v["id"]==*peer && v["protocol"]==*id) else {
+        let Some(device)=self.state.raw_peers.iter().find(|v|v["id"]==*peer && v["protocol"]==*id) else {
             return root;
         };
         let pinned=device["isDefault"]==true;
         let device_id=peer.clone();
-        let height = 44. + if actions.is_empty(){0.}else{9. + actions.len() as f32 * 32.};
+        let height = 76. + if actions.is_empty(){0.}else{9. + actions.len() as f32 * 32.};
         let toggle=at(6.,6.,222.,32.)
             .child(icon(15.,16.,if pinned{"\u{e734}"}else{"\u{e735}"},12.,if pinned{SUB}else{TEAL}))
             .child(txt(32.,16.,187.,nekodrop_core::l10n::L::t(if pinned{"def.unsetMenu"}else{"def.setMenu"}),12.,INK));
@@ -173,7 +173,11 @@ impl Ui {
             s.plugin_peer=None;
             s.dispatch(Action::Transfer("toggle_default_device",json!({"deviceId":device_id})))
         }));
-        if !actions.is_empty(){panel=panel.child(at(9.,42.,218.,1.).bg(rgb(EDGE)));}
+        let selected=device.clone();
+        panel=panel.child(click(at(6.,38.,222.,32.).child(txt(32.,16.,187.,L::t("link.manage"),12.,INK)),80998,cx,move|s,_,cx|{
+            s.plugin_peer=None;s.link_from(&selected,cx);
+        }));
+        if !actions.is_empty(){panel=panel.child(at(9.,74.,218.,1.).bg(rgb(EDGE)));}
         for (i, a) in actions.iter().enumerate() {
             let text = format!(
                 "{}{}",
@@ -181,7 +185,7 @@ impl Ui {
                 string(a, "label")
             );
             let b =
-                at(6., 47. + 32. * i as f32, 222., 32.).child(txt(8., 16., 206., text, 12., INK));
+                at(6., 79. + 32. * i as f32, 222., 32.).child(txt(8., 16., 206., text, 12., INK));
             let args = command(id, "peer", a, Some(peer));
             panel = if a["enabled"] == true {
                 panel.child(click(b, 81000 + i, cx, move |s, _, _| {

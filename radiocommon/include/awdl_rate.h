@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include "airtime.h"
 
 #include <cstdint>
 
@@ -10,47 +11,19 @@ namespace awdl {
  * Down after a window of 16 with over 20% failures (or immediately after 4
  * consecutive failures / an abandoned frame, #91), up after one with under 5%. */
 constexpr uint8_t kRateMcs[7] = {0, 4, 5, 7, 4, 7, 8};
-struct RateLadder {
-  unsigned step = 0;
-  uint32_t ok = 0, failed = 0, consec_fail = 0, ups = 0, downs = 0;
+struct RateLadder : NdRate {
   void note(bool acked, bool wide80) { note_with_limit(acked, wide80 ? 7u : 4u); }
   /* up_div = the reciprocal of the failure rate it still climbs through: 20 is
    * "under 5%" (the default), 10 is "under 10%" for the one-stream card that
    * would otherwise sit in the gap between the climb and the drop rule. */
   void note_with_limit(bool acked, unsigned top, unsigned up_div = 20) {
-    if (acked) {
-      ++ok;
-      consec_fail = 0;
-    } else {
-      ++failed;
-      if (++consec_fail >= 4 && step > 0) {
-        --step;
-        ++downs;
-        ok = failed = consec_fail = 0;
-        return;
-      }
-    }
-    const uint32_t window = ok + failed;
-    if (window < 16) return;
-    if (failed * 5 > window && step > 0) {
-      --step;
-      ++downs;
-    } else if (failed * up_div < window && step + 1 < top) {
-      ++step;
-      ++ups;
-    }
-    if (step >= top) step = top - 1;
-    ok = failed = consec_fail = 0;
+    nd_rate(this, acked ? 1u : 0u, top, up_div);
   }
   /* A unicast data frame timed out across all retries: drop quickly so a
    * stalled link (e.g. TCP ACKs failing at VHT80 MCS 8, #91) recovers
    * immediately instead of waiting for 16 first-attempt frames. */
   void note_give_up() {
-    if (step > 0) {
-      step = step > 2 ? step - 2 : 0u;
-      ++downs;
-    }
-    ok = failed = consec_fail = 0;
+    nd_rate(this, 2, 0, 0);
   }
 };
 

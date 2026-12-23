@@ -76,7 +76,7 @@ pub struct Budget {
 impl Budget {
     pub fn new(dest: &Path, percent: u64) -> Result<Budget, StoreError> {
         let free = disk::free_bytes(dest)?;
-        let limit = (free / 100 * percent).min(free.saturating_sub(MIN_FREE_BYTES));
+        let limit = (free / 100 * percent.min(100)).min(free.saturating_sub(MIN_FREE_BYTES));
         if limit == 0 {
             return Err(StoreError::Limit(format!("not enough free space while preserving {MIN_FREE_BYTES} bytes")));
         }
@@ -86,11 +86,10 @@ impl Budget {
 
 /// The folder a Live Photo member sits in, or None for any other file.
 pub fn live_photo_folder(pathname: &str) -> Option<String> {
-    let parts: Vec<&str> = pathname.split('/').collect();
-    parts[..parts.len().saturating_sub(1)]
-        .iter()
-        .find(|p| p.to_lowercase().ends_with(LIVE_PHOTO_FOLDER_SUFFIX))
-        .map(|s| s.to_string())
+    pathname.rsplit_once('/')?.0.split('/')
+        .find(|p| p.get(p.len().saturating_sub(4)..)
+            .is_some_and(|s| s.eq_ignore_ascii_case(LIVE_PHOTO_FOLDER_SUFFIX)))
+        .map(str::to_owned)
 }
 
 fn appledouble_dates(raw: &[u8]) -> (Option<f64>, Option<f64>, Option<f64>) {
@@ -106,7 +105,7 @@ fn appledouble_dates(raw: &[u8]) -> (Option<f64>, Option<f64>, Option<f64>) {
         }
         let (eid, off, len) = (be32(pos), be32(pos + 4) as usize, be32(pos + 8));
         pos += 12;
-        if eid == 7 && len >= 16 && off + 16 <= raw.len() {
+        if eid == 7 && len >= 16 && off <= raw.len().saturating_sub(len as usize) && len as usize <= raw.len() {
             let rel = |i: usize| be32(off + 4 * i) as i32;
             let conv = |v: i32| if v == i32::MIN { None } else { time::valid_timestamp(v as f64 + APPLEDOUBLE_EPOCH_OFFSET) };
             return (conv(rel(0)), conv(rel(1)), conv(rel(3)));
@@ -149,6 +148,8 @@ struct State {
     extracted: Vec<((String, String), usize, PathBuf, u64)>,
     ad_dates: std::collections::HashMap<(String, String), AppleDoubleDates>,
     live_numbers: std::collections::HashMap<String, u32>,
+    occupied: Option<std::collections::HashSet<String>>,
+    suffix: std::collections::HashMap<String, u32>,
     current: Current,
     preserve_timestamps: bool,
     members: u64,
@@ -180,6 +181,8 @@ impl Extractor {
                 extracted: Vec::new(),
                 ad_dates: Default::default(),
                 live_numbers: Default::default(),
+                occupied: None,
+                suffix: Default::default(),
                 current: Current::None,
                 preserve_timestamps,
                 members: 0,
@@ -213,7 +216,7 @@ impl Extractor {
         let limit = state.limit;
         match format {
             Format::Cpio(decoder, parser) => decoder.feed::<StoreError>(wire, &mut |plain| {
-                if parser.consumed() + plain.len() as u64 > limit {
+                if plain.len() as u64 > limit.saturating_sub(parser.consumed()) {
                     return Err(StoreError::Limit(format!("decompressed archive exceeds {limit}-byte limit")));
                 }
                 parser.feed(plain, state)
@@ -262,7 +265,11 @@ impl Extractor {
     pub fn cleanup(&mut self) {
         self.state.current = Current::None;
         for p in self.state.created.drain(..).rev() {
-            let _ = std::fs::remove_file(p);
+            if let Err(e) = std::fs::remove_file(p) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("partial AirDrop file cleanup failed: {e}");
+                }
+            }
         }
     }
 
@@ -292,7 +299,9 @@ impl cpio::Sink for State {
             None => (String::new(), h.pathname.clone()),
         };
         // A ZIP may keep the AppleDouble files apart from the files they belong to.
-        let parent = parent.strip_prefix("__MACOSX").map(|p| p.trim_start_matches('/').to_string()).unwrap_or(parent);
+        let parent = if parent == "__MACOSX" { String::new() } else {
+            parent.strip_prefix("__MACOSX/").map(str::to_owned).unwrap_or(parent)
+        };
         let live = live_photo_folder(&h.pathname);
         if h.is_file() && leaf.starts_with("._") && leaf.len() > 2 {
             // A streamed ZIP member gives its size only after its data, so `data` checks it too.
@@ -307,7 +316,7 @@ impl cpio::Sink for State {
             self.current = Current::Skip;
             return Ok(());
         }
-        if self.output + h.size > self.limit {
+        if h.size > self.limit.saturating_sub(self.output) {
             return Err(StoreError::Limit(format!("archive declares more than {} output bytes", self.limit)));
         }
         let mut wanted = names::safe_name(&h.pathname, "file");
@@ -316,20 +325,30 @@ impl cpio::Sink for State {
             let n = match self.live_numbers.get(folder) {
                 Some(n) => *n,
                 None => {
-                    let n = store::free_number(&self.dest, names::split_ext(&wanted).0)?;
+                    if self.occupied.is_none() {
+                        self.occupied = Some(store::occupied_stems(&self.dest)?);
+                    }
+                    let n = store::first_free(self.occupied.as_ref().unwrap(), names::split_ext(&wanted).0)?;
                     self.live_numbers.insert(folder.clone(), n);
                     n
                 }
             };
             wanted = names::numbered(&wanted, n);
         }
-        let (name, file) = store::open_new(&self.dest, &wanted)?;
+        let next = self.suffix.entry(names::casefold(&wanted)).or_default();
+        let (name, file, cursor) = store::open_new_from(&self.dest, &wanted, *next)?;
+        *next = cursor;
+        if let Some(taken) = self.occupied.as_mut() {
+            taken.insert(names::casefold(names::split_ext(&name).0));
+        }
         let path = self.dest.join(&name);
         self.created.push(path.clone());
         let index = self.written.len();
         self.written.push(Stored { name, live_photo: live, mtime: None, ctime: None, atime: None });
         self.current = Current::File {
-            out: BufWriter::with_capacity(self.write_capacity, file),
+            // Streaming ZIP entries may not know their size in advance.
+            out: BufWriter::with_capacity(if h.size == 0 { self.write_capacity.min(128 * 1024) }
+                else { self.write_capacity.min(h.size.min(usize::MAX as u64) as usize) }, file),
             path,
             key: (parent, leaf),
             index,
@@ -349,7 +368,7 @@ impl cpio::Sink for State {
         match &mut self.current {
             Current::File { out, .. } => {
                 let size = bytes.len() as u64;
-                if self.output + size > self.limit {
+                if size > self.limit.saturating_sub(self.output) {
                     return Err(StoreError::Limit(format!("archive output exceeds {}-byte limit", self.limit)));
                 }
                 if size >= self.until_disk_check {
@@ -390,24 +409,24 @@ impl cpio::Sink for State {
 
 /// [still, video] for each Live Photo whose two files were stored together.
 pub fn live_photos(stored: &[Stored]) -> Vec<[String; 2]> {
-    let mut folders: Vec<(String, Vec<&Stored>)> = Vec::new();
+    // Preserve the first-seen order. More than one still or one video
+    // makes a folder ambiguous, so do not silently select one of them.
+    let mut lookup: std::collections::HashMap<&str, usize> = Default::default();
+    let mut folders: Vec<[Option<&str>; 2]> = Vec::new();
     for s in stored {
-        if let Some(f) = &s.live_photo {
-            match folders.iter_mut().find(|(k, _)| k == f) {
-                Some((_, v)) => v.push(s),
-                None => folders.push((f.clone(), vec![s])),
-            }
-        }
+        let Some(f) = s.live_photo.as_deref() else { continue };
+        let i = *lookup.entry(f).or_insert_with(|| {
+            folders.push([None, None]);
+            folders.len() - 1
+        });
+        let video = names::split_ext(&s.name).1.eq_ignore_ascii_case(".mov");
+        let slot = &mut folders[i][video as usize];
+        *slot = Some(if slot.is_some() { "" } else { &s.name });
     }
-    let mut pairs = Vec::new();
-    for (_, files) in folders {
-        let videos: Vec<_> = files.iter().filter(|s| s.name.to_lowercase().ends_with(".mov")).collect();
-        let stills: Vec<_> = files.iter().filter(|s| !s.name.to_lowercase().ends_with(".mov")).collect();
-        if videos.len() == 1 && stills.len() == 1 {
-            pairs.push([stills[0].name.clone(), videos[0].name.clone()]);
-        }
-    }
-    pairs
+    folders.into_iter().filter_map(|[still, movie]| {
+        let (a, b) = (still?, movie?);
+        (!a.is_empty() && !b.is_empty()).then(|| [a.to_owned(), b.to_owned()])
+    }).collect()
 }
 
 #[cfg(test)]

@@ -210,6 +210,12 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
         return run_status();
     }
 
+    // A previous installation can leave a manually startable SCM entry.
+    if std::env::current_exe().is_ok_and(|exe| exe.with_file_name("lan-share-only").is_file()) {
+        eprintln!("AirDrop disabled: Windows manages this adapter");
+        return ExitCode::FAILURE;
+    }
+
     if args.iter().any(|a| a == "--console") {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         return match rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1)) {
@@ -441,8 +447,8 @@ fn run_selftest() -> Result<String, String> {
     known_networks::selftest();
     icmp::selftest();
     let profiles = card_catalog::builtin_profiles();
-    if profiles.len() != 42 {
-        return Err(format!("expected 42 profiles, got {}", profiles.len()));
+    if profiles.len() != 43 {
+        return Err(format!("expected 43 profiles, got {}", profiles.len()));
     }
     let ax210 = card_catalog::classify_instance_id(r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086\4&1")
         .ok_or_else(|| "failed to classify AX210 profile".to_string())?;

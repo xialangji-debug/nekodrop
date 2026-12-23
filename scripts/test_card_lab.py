@@ -22,6 +22,31 @@ class Lab(unittest.TestCase):
                 for name in result.get("inspect", []):
                     self.assertTrue((lab.ROOT/name).is_file(), name)
 
+    def test_fixed_station_flow_is_numeric_bounded_and_scoped_to_a_launch(self):
+        # Keep a literal sample so a producer/parser schema mismatch is visible.
+        sample = ("2026-01-01 11:22:33 radio: rtw8922-flow: rx_data=120 rx_ba=110 reordered=3 "
+                  "gaps=1 late=1 duplicates=0 deferred_drop=0 tx_data=70 ampdu=60 acked=59 "
+                  "amsdu=30 retry_fail=1 rate_down=0 tx_busy=2 tx_peak=12 tx_drop=0 sta_rx_drop=0 "
+                  "sta_tx_drop=0 tap_peak=3 tap_drop=0 tap_fail=0 sta_rate=8 sta_fail=0\n")
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory)/"run.log"
+            log.write_text(sample)
+            self.assertNotIn("rtw8922_flow", lab.progress(log))
+            lines = "rtw8922-sta: start\n" + sample
+            for bad in ["private-text", "22 extra=33", "18446744073709551616", "-1"]:
+                lines += sample.replace("rx_data=120", "rx_data=" + bad)
+            lines += "rtw8922-sta: handback\n" + sample.replace("rx_data=120", "rx_data=999")
+            log.write_text(lines)
+            last = lab.progress(log)
+            self.assertEqual(last["rtw8922_flow"]["rx_data"], 120)
+            self.assertEqual(last["rtw8922_flow"]["acked"], 59)
+            self.assertNotIn("private-text", json.dumps(last))
+            self.assertEqual(last["next"], "verify_windows_wifi")
+            log.write_text(lines + "rtw8922-sta: start\nrtw8922-sta: resume-confirmed\n")
+            new = lab.progress(log)
+            self.assertNotIn("rtw8922_flow", new)
+            self.assertEqual(new["rtw8922_sta"], ["start", "resume-confirmed"])
+
     def test_observation(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory)/"run.log"

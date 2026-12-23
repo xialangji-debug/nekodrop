@@ -57,6 +57,9 @@ impl Supervisor {
             if s.rt.epoch != epoch {
                 return Ok(());
             }
+            if !stopped {
+                s.cancel_reentry();
+            }
             (s.rt.unclean, s.rt.vendor_returned && s.fixed_native_idle())
         };
         if let Some(id) = cfg.station_tap_id {
@@ -139,17 +142,23 @@ impl Supervisor {
             let inner = self.inner.clone();
             let task = self.hw.background(Box::new(move || {
                 let cancel = || inner.lock().unwrap_or_else(|e| e.into_inner()).rt.epoch != epoch;
-                if !cancel()
-                    && !hw.restore(&c, &preferred, before, reconnect && ours, &cancel)
-                    && ours
-                    && !cancel()
-                    && hw.restart(&c)
-                    && !cancel()
-                {
-                    hw.restore(&c, &preferred, before, reconnect, &cancel);
+                if cancel() {
+                    return;
+                }
+                let mut restored = hw.restore(&c, &preferred, before, reconnect && ours, &cancel);
+                if !restored && ours && !cancel() && hw.restart(&c) && !cancel() {
+                    restored = hw.restore(&c, &preferred, before, reconnect, &cancel);
                 }
                 if !cancel() {
-                    hw.sync_wake(&c, &cancel)
+                    hw.sync_wake(&c, &cancel);
+                    let mut s = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.rt.epoch == epoch {
+                        if !restored {
+                            s.cancel_reentry();
+                        } else if let Some(plan) = s.rt.reentry.as_mut() {
+                            plan.restored = true;
+                        }
+                    }
                 }
             }));
             *self.reconnect.lock().unwrap_or_else(|e| e.into_inner()) = task;

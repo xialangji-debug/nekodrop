@@ -169,7 +169,7 @@ impl SupervisorInner {
         )
     }
     /// Looks after the card once Windows has woken; true when that queued work.
-    fn wake_up(&mut self, at: Instant) -> bool {
+    fn wake_up(&mut self, at: Instant, now: Instant) -> bool {
         if self.rt.shutdown || self.rt.stopping {
             return false;
         }
@@ -185,10 +185,12 @@ impl SupervisorInner {
             return false;
         }
         if self.fixed_concurrent() {
-            // Windows may have selected another AP after sleep. Give it the card
-            // instead of replaying a stale association or retaking it on a BLE wake.
+            // Always restore Windows first. 'at' may precede a long sleep:
+            // start the bounded re-entry window on this worker tick instead.
+            let plan = resume::Reentry::after_sleep(self, now);
             self.note("rtw8922-sta: resume");
-            self.mode(NetMode::Off);
+            self.mode(NetMode::Off, now);
+            self.rt.reentry = plan;
         } else if self.rt.retained {
             self.stop()
         } else {
@@ -202,7 +204,7 @@ impl SupervisorInner {
         if self.rt.pending.is_some() {
             return;
         }
-        if self.rt.woke.take().is_some_and(|at| self.wake_up(at)) {
+        if self.rt.woke.take().is_some_and(|at| self.wake_up(at, now)) {
             return;
         }
         if let Some(t) = self.rt.retry_at {
@@ -272,6 +274,16 @@ impl SupervisorInner {
             return;
         }
         if self.fixed_station_active() {
+            if let Some(deadline) = self.rt.fixed.verify_resume_by {
+                if self.rt.confirmed && self.awdl_attached && self.wifi == "connected" {
+                    self.rt.fixed.verify_resume_by = None;
+                    self.note("rtw8922-sta: resume-confirmed");
+                } else if now >= deadline {
+                    self.note("rtw8922-sta: resume-timeout");
+                    self.mode(NetMode::Off, now);
+                    return;
+                }
+            }
             // Includes the radio's 15 s join window, 20 s after association
             // before probing and one probe interval. A missing route or a
             // new silent gateway must not extend a repair indefinitely.
@@ -776,6 +788,7 @@ impl Supervisor {
         if woke && self.lock().rt.pending.is_some() {
             self.log("Windows woke from sleep; checking the Wi-Fi card again")
         }
+        let reentry = self.poll_reentry(now);
         self.probe(now);
         self.log_notes();
         let (work, epoch, commands) = {
@@ -794,7 +807,9 @@ impl Supervisor {
         let result = match work {
             Some(Work::Launch(ch)) => {
                 self.lock().rt.awdl_started = false;
-                self.launch(epoch, ch, now)
+                let guard = reentry.filter(|(e, _, _)| *e == epoch)
+                    .map(|(_, target, after_sleep)| (target, after_sleep));
+                self.launch(epoch, ch, now, guard)
             }
             Some(Work::Return) => self.hand_back(epoch, now),
             Some(Work::Switch(resume)) => {
@@ -808,6 +823,7 @@ impl Supervisor {
             let mut s = self.lock();
             if s.rt.epoch == epoch {
                 if work == Some(Work::Return) {
+                    s.cancel_reentry();
                     s.rt.proxy_ready = false;
                     s.state = RadioState::Error;
                     s.rt.stopping = false;

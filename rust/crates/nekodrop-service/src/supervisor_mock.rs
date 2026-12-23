@@ -165,6 +165,11 @@ impl HardwareBackend for MockHardwareBackend {
         link.psk_hex = None;
         Some(link)
     }
+    fn native_ipv4_ready(&self, id: Uuid) -> bool {
+        self.record("native-ipv4");
+        let m = self.state();
+        m.interface_id == Some(id) && !m.no_gateway
+    }
     fn wired(&self) -> bool {
         self.record("wired");
         false
@@ -520,6 +525,146 @@ mod rtw8922_tests {
         let cfg = inner.launch_config();
         assert!(!cfg.high_throughput && !cfg.station_wifi6 && !cfg.data_plane_accel);
         assert!(h.state().awdl);
+    }
+
+    fn waking() -> (Supervisor, Arc<MockHardwareBackend>, Instant) {
+        let (s, h, t) = menu(44);
+        select(&s, &h, t, 44);
+        s.tick(t + sec(22));
+        assert!(s.lock().rt.confirmed);
+        assert_eq!(s.snapshot()["fixedStation"], true);
+        h.state().ops.clear();
+        // Simulate the worker's long-tick notification (pre-sleep timestamp).
+        s.woke(t + sec(30));
+        let now = t + sec(187);
+        s.tick(now);
+        assert_eq!(s.snapshot()["stationRestorePending"], true);
+        assert_eq!(s.snapshot()["effectiveMode"], "off");
+        assert!(!h.state().proxy);
+        assert!(s.lock().rt.net.is_none());
+        h.ordered(&["kill","release","vendor","restore-wlan","connect-default","sync-wake"]);
+        (s,h,now)
+    }
+
+    #[test]
+    fn resume_waits_for_native_ipv4_and_rechecks_the_link_after_interface_recreation() {
+        let (s, h, t) = waking();
+        let link = h.state().current.take();
+        h.state().interface_id = Some(Uuid::from_u128(87));
+        s.woke(t + sec(1)); // duplicate wake while Windows is reconnecting
+        s.tick(t + sec(1));
+        h.state().current = link;
+        h.state().no_gateway = true;
+        s.dispatch(1, &json!({"do":"wake","fromBle":true}), t + sec(5));
+        s.tick(t + sec(5));
+        assert!(!h.state().ops.iter().any(|v| v == "current" || v == "backup" || v == "proxy"));
+        h.state().no_gateway = false;
+        s.tick(t + sec(11));
+        h.ordered(&["native-ipv4","current","backup","link-only","proxy","radio"]);
+        assert_eq!(s.snapshot()["stationRestorePending"], false);
+        assert_eq!(s.snapshot()["pinChannel"], 0);
+        assert_eq!(s.lock().effective_pin(), 44);
+        assert!(!s.lock().rt.confirmed);
+        h.line("ready on channel 44");
+        h.line("event: wifi connected");
+        s.tick(t + sec(12));
+        h.line("client connected");
+        s.tick(t + sec(13));
+        s.tick(t + sec(32));
+        s.tick(t + sec(33));
+        s.tick(t + sec(90));
+        assert_eq!(s.state(), RadioState::On);
+        assert!(s.lock().rt.fixed.verify_resume_by.is_none());
+        assert_eq!(s.snapshot()["effectiveMode"], "concurrent");
+        assert_eq!(h.state().ops.iter().filter(|v| *v == "proxy").count(), 1);
+    }
+
+    #[test]
+    fn resume_never_follows_a_new_ap_or_tap_and_expires_without_ble_retry() {
+        for reason in ["ssid","roam","channel","security","tap","busy","driver","denied","no-ip"] {
+            let (s, h, t) = waking();
+            {
+                let mut m = h.state();
+                match reason {
+                    "ssid" => m.current.as_mut().unwrap().ssid = "Other".into(),
+                    "roam" => m.current.as_mut().unwrap().bssid = "02:00:00:00:00:02".into(),
+                    "channel" => m.current.as_mut().unwrap().channel = 149,
+                    "security" => m.current.as_mut().unwrap().security = "WPA3".into(),
+                    "tap" => m.tap_id = Some(Uuid::from_u128(77)),
+                    "busy" => m.tap_busy = true,
+                    "driver" => m.driver_problem = 10,
+                    "denied" => m.access_denied = true,
+                    _ => m.no_gateway = true,
+                }
+            }
+            for dt in [1,15,59,60] { s.tick(t + sec(dt)); }
+            assert_eq!(s.snapshot()["stationRestorePending"], false, "{reason}");
+            h.state().no_gateway = false;
+            s.dispatch(1, &json!({"do":"wake","fromBle":true}), t + sec(61));
+            s.tick(t + sec(62));
+            assert_eq!(s.snapshot()["effectiveMode"], "off");
+            assert!(!h.state().ops.iter().any(|v| v == "current" || v == "proxy"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn user_intent_cancels_a_pending_resume_even_when_the_radio_already_shows_off() {
+        for cmd in [
+            json!({"do":"stop"}), json!({"do":"client-quit"}),
+            json!({"do":"mode","mode":"off"}), json!({"do":"mode","mode":"ondemand"}),
+            json!({"do":"pin-channel","channel":149}), json!({"do":"wifi-disconnect"}),
+        ] {
+            let (s,h,t) = waking();
+            s.dispatch(1, &cmd, t + sec(1));
+            s.tick(t + sec(2));
+            assert_eq!(s.snapshot()["stationRestorePending"], false, "{cmd}");
+            assert!(!h.state().ops.iter().any(|v| v == "backup" || v == "proxy"), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn resumed_launch_checks_the_live_ap_again_after_backup() {
+        let (s, h, t) = waking();
+        h.state().after_backup = Some(|m| m.current.as_mut().unwrap().channel = 149);
+        s.tick(t + sec(1));
+        s.tick(t + sec(70));
+        h.ordered(&["current","backup","link-only"]);
+        assert_eq!(s.state(), RadioState::Error);
+        assert!(!h.state().ops.iter().any(|v| v == "proxy"));
+    }
+
+    #[test]
+    fn resumed_session_needs_both_a_fresh_gateway_reply_and_an_awdl_attachment() {
+        for silent in [true,false] {
+            let (s, h, t) = waking();
+            s.tick(t + sec(1));
+            h.state().silent = silent;
+            h.line("ready on channel 44");
+            h.line("event: wifi connected");
+            s.tick(t + sec(2));
+            if silent { h.line("client connected"); }
+            for dt in [3,22,40,60,61,120] { s.tick(t + sec(dt)); }
+            assert_eq!(s.snapshot()["effectiveMode"], "off");
+            assert!(!h.state().proxy);
+            h.ordered(&["proxy","radio","release","vendor","restore-wlan"]);
+            assert_eq!(h.state().ops.iter().filter(|v| *v == "proxy").count(), 1);
+        }
+    }
+
+    #[test]
+    fn unconfirmed_or_experimental_channel_does_not_opt_in_to_reentry() {
+        for ch in [44,149] {
+            let (s, h, t) = menu(ch);
+            if ch == 149 { s.lock().config.pin_channel = ch; }
+            select(&s, &h, t, ch);
+            if ch == 149 { s.tick(t + sec(22)); }
+            s.woke(t + sec(25));
+            s.tick(t + sec(25));
+            s.tick(t + sec(27));
+            assert_eq!(s.snapshot()["stationRestorePending"], false);
+            assert_eq!(s.snapshot()["effectiveMode"], "off");
+            assert!(!h.state().proxy);
+        }
     }
 
     #[test]

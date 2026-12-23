@@ -182,7 +182,13 @@ impl Supervisor {
         Ok(tap)
     }
 
-    pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant) -> Result<()> {
+    pub(super) fn launch(
+        &self,
+        epoch: u64,
+        requested: i32,
+        now: Instant,
+        reentry: Option<(resume::Target, bool)>,
+    ) -> Result<()> {
         self.wait_restore();
         let (old, traits) = {
             let mut s = self.lock();
@@ -219,6 +225,9 @@ impl Supervisor {
         let fresh = old.is_none();
         let c = match old.or_else(|| self.hw.find(None)) {
             Some(c) => c,
+            None if reentry.is_some() => return self.lock().reject_station_preflight(
+                epoch, "RTL8922AE disappeared after Windows reconnected".into(),
+            ),
             None => {
                 // A power cycle while taken leaves a Realtek USB adapter in
                 // driver-CD mode with no vendor driver to switch it; eject it
@@ -229,6 +238,16 @@ impl Supervisor {
                 self.hw.find(None).ok_or("no supported Wi-Fi card")?
             }
         };
+        if let Some((target, _)) = &reentry {
+            if !fresh || !target.matches_card(&c) || card::bound_to_proxy(&c)
+                || !c.network_interface_id.is_some_and(|id| !id.is_nil() && self.hw.native_ipv4_ready(id))
+                || !self.hw.current_link(&c).is_some_and(|link| target.matches_link(&link))
+            {
+                return self.lock().reject_station_preflight(
+                    epoch, "RTL8922AE card or Windows link changed after reconnect".into(),
+                );
+            }
+        }
         let concurrent = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
@@ -247,7 +266,19 @@ impl Supervisor {
         if native {
             let data = self.hw.native(&c);
             if fixed_sta {
+                if reentry.as_ref().is_some_and(|(target, _)| {
+                    !data.current.as_ref().is_some_and(|n| target.matches_link(n))
+                }) {
+                    return self.lock().reject_station_preflight(
+                        epoch, "RTL8922AE Windows AP changed before backup".into(),
+                    );
+                }
                 match self.fixed_station_tap(&c, &data) {
+                    Ok(tap) if reentry.as_ref().is_some_and(|(t, _)| !t.matches_tap(&tap)) => {
+                        return self.lock().reject_station_preflight(
+                            epoch, "RTL8922AE dedicated TAP changed after reconnect".into(),
+                        );
+                    }
                     Ok(tap) => checked_tap = Some(tap),
                     Err(e) => return self.lock().reject_station_preflight(epoch, e),
                 }
@@ -466,6 +497,9 @@ impl Supervisor {
             if fixed_sta {
                 // Do not inherit liveness evidence from a previous Windows network.
                 s.rt.fixed = FixedLink::default();
+                if matches!(reentry, Some((_, true))) {
+                    s.rt.fixed.verify_resume_by = Some(now + Duration::from_secs(60));
+                }
                 s.note("rtw8922-sta: start");
                 s.rt.failures = 0;
                 s.rt.gateway = None;

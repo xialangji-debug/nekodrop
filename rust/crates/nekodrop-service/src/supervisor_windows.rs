@@ -243,6 +243,9 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn current_link(&self, c: &CardInfo) -> Option<WlanNetwork> {
         wlan::current(false, Some(c.network_interface_id?))
     }
+    fn native_ipv4_ready(&self, id: Uuid) -> bool {
+        wlan::ipv4_ready(id)
+    }
     fn wired(&self) -> bool {
         wlan::wired_up()
     }

@@ -177,8 +177,16 @@ FIXED_MARKERS = {
     "gateway-missing", "gateway-silent", "awdl-restart", "awdl-recovered",
     "awdl-exit", "awdl-timeout", "radio-exit", "start-timeout",
     "association-timeout", "unsupported", "other-fault", "resume", "handback",
+    "native-ready", "resume-confirmed", "resume-timeout", "resume-cancelled",
 }
 FIXED_LINE = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?rtw8922-sta: ([a-z-]+)")
+FLOW_KEYS = (
+    "rx_data rx_ba reordered gaps late duplicates deferred_drop tx_data ampdu acked amsdu "
+    "retry_fail rate_down tx_busy tx_peak tx_drop sta_rx_drop sta_tx_drop tap_peak tap_drop "
+    "tap_fail sta_rate sta_fail"
+).split()
+FLOW_LINE = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?(?:radio: )?rtw8922-flow: " +
+                       " ".join(key + r"=([0-9]{1,20})" for key in FLOW_KEYS))
 
 
 def progress(path):
@@ -189,10 +197,19 @@ def progress(path):
             marker = FIXED_LINE.fullmatch(line.rstrip("\r\n"))
             if marker and marker[1] in FIXED_MARKERS:
                 if marker[1] == "start":
+                    state.pop("rtw8922_flow", None)
                     state.update(firmware_alive=False, channel=None, awdl_rx=False, rtw8922_sta=[])
                 events = state.setdefault("rtw8922_sta", [])
                 events.append(marker[1])
                 del events[:-16]
+                continue
+            if "rtw8922-flow:" in line:
+                events = state.get("rtw8922_sta", [])
+                flow = FLOW_LINE.fullmatch(line.rstrip("\r\n"))
+                if flow and events and "handback" not in events:
+                    values = [int(x) for x in flow.groups()]
+                    if max(values) < 1 << 64:
+                        state["rtw8922_flow"] = dict(zip(FLOW_KEYS, values))
                 continue
             if "radio: firmware alive" in line:
                 state.update(firmware_alive=True, channel=None, awdl_rx=False)

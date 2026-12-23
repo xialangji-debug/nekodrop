@@ -55,6 +55,8 @@ mod handback;
 mod launch;
 #[path = "supervisor_mock.rs"]
 mod mock;
+#[path = "supervisor_resume.rs"]
+mod resume;
 #[path = "supervisor_watchdog.rs"]
 mod watchdog;
 #[path = "supervisor_wifi.rs"]
@@ -98,6 +100,8 @@ pub trait HardwareBackend: Send + Sync {
     fn native(&self, c: &CardInfo) -> Native;
     /// Re-read the active link, without requesting any profile keys.
     fn current_link(&self, c: &CardInfo) -> Option<WlanNetwork>;
+    /// A usable address and gateway on this native Wi-Fi interface, not the TAP.
+    fn native_ipv4_ready(&self, _id: Uuid) -> bool { false }
     fn wired(&self) -> bool;
     fn backup(&self, c: &CardInfo) -> Result<()>;
     /// Ensures required firmware blobs for `c` exist on disk before taking the card.
@@ -176,6 +180,7 @@ struct FixedLink {
     gateway: Repair,
     awdl: Repair,
     missing: bool,
+    verify_resume_by: Option<Instant>,
 }
 
 struct SupervisorRuntime {
@@ -230,6 +235,7 @@ struct SupervisorRuntime {
     answered: HashSet<std::net::Ipv4Addr>,
     failures: u32,
     fixed: FixedLink,
+    reentry: Option<resume::Reentry>,
     yield_until: Option<Instant>,
     scan: Vec<WifiAp>,
     rows: Vec<WifiAp>,
@@ -297,6 +303,7 @@ impl SupervisorRuntime {
             answered: HashSet::new(),
             failures: 0,
             fixed: FixedLink::default(),
+            reentry: None,
             yield_until: None,
             scan: vec![],
             rows: vec![],
@@ -434,7 +441,9 @@ impl SupervisorInner {
         .unwrap_or(6)
     }
     fn start(&mut self, restart: bool) {
-        if self.config.paused_after_quit || self.effective_mode() == NetMode::Off {
+        if self.config.paused_after_quit || self.effective_mode() == NetMode::Off
+            || self.rt.reentry.is_some()
+        {
             return;
         }
         if self.rt.quit_return {
@@ -457,6 +466,7 @@ impl SupervisorInner {
         self.queue(Work::Launch(self.channel()))
     }
     fn stop(&mut self) {
+        self.cancel_reentry();
         self.rt.follow_windows_channel = false;
         self.rt.resume = false;
         self.rt.quick = None;
@@ -469,7 +479,8 @@ impl SupervisorInner {
         }
         self.queue(Work::Return)
     }
-    fn mode(&mut self, m: NetMode) {
+    fn mode(&mut self, m: NetMode, now: Instant) {
+        self.rt.reentry = None;
         if self.mode_selection_noop(m) {
             return;
         }
@@ -490,13 +501,17 @@ impl SupervisorInner {
         self.rt.follow_windows_channel = self.fixed_concurrent()
             && self.config.pin_channel == 0 && self.trial.is_none()
             && !self.rt.manual && !self.rt.user_off;
-        if prev != NetMode::Concurrent && self.fixed_concurrent() && self.rt.card.is_some() {
-            // On-demand already owns the radio and there is no native link
-            // to inherit. Restore it before reading the current AP.
-            self.rt.resume = true;
-            self.rt.quit_return = true;
-            self.queue(Work::Return);
-            return;
+        if prev != NetMode::Concurrent && self.fixed_concurrent() {
+            if let Some(c) = self.rt.card.as_ref() {
+                // Starting immediately would bump epoch and cancel the
+                // asynchronous Windows restore we need to inherit the AP.
+                let plan = resume::Reentry::from_demand(c, now);
+                self.rt.resume = false;
+                self.rt.quit_return = false;
+                self.queue(Work::Return);
+                self.rt.reentry = Some(plan);
+                return;
+            }
         }
         let pending = self.rt.switch.is_some() || matches!(self.rt.pending, Some(Work::Switch(_)));
         if can_switch_awdl(
@@ -622,7 +637,7 @@ impl SupervisorInner {
     pub fn snapshot(&self) -> Value {
         let profile = self.active_profile.as_ref().unwrap_or(&self.profiles[0]);
         let supported_options = radio_backends::supported_options(profile).to_wire_names();
-        json!({
+        let mut frame = json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
             "mode": self.config.mode.as_wire_str(),
@@ -660,7 +675,12 @@ impl SupervisorInner {
             "concurrentFallback": self.concurrent_fallback,
             "networks": self.networks(),
             "known": self.rt.known.all().iter().map(|k|json!({"ssid":k.ssid,"auto":k.auto_connect,"hidden":k.hidden})).collect::<Vec<_>>(),
-        })
+        });
+        if self.active_profile.as_ref().is_some_and(|p| p.requires_fixed_station()) {
+            frame["fixedStation"] = json!(true);
+            frame["stationRestorePending"] = json!(self.rt.reentry.is_some());
+        }
+        frame
     }
 }
 
@@ -823,6 +843,7 @@ impl Supervisor {
             }
             s.rt.shutdown = true;
             s.rt.quit_return = false;
+            s.rt.reentry = None;
             s.rt.resume = false;
             s.queue(Work::Return)
         }
@@ -879,6 +900,17 @@ impl Supervisor {
         let mut s = self.lock();
         if s.rt.shutdown && action != "status" {
             return replies;
+        }
+        if s.rt.reentry.is_some() {
+            // A pending Windows restore must not be preempted by BLE, a
+            // repeated selection or an automatic radio retry.
+            match action {
+                "wake" => return replies,
+                "mode" if cmd["mode"] == "concurrent" => return replies,
+                "card-manual" | "pin-channel" | "channel-width" | "wifi-disconnect"
+                | "wifi-connect" | "radio-profile" | "radio-trial" => s.cancel_reentry(),
+                _ => {}
+            }
         }
         let on = cmd["on"].as_bool();
         let ssid = cmd["ssid"].as_str().unwrap_or_default();
@@ -1077,7 +1109,7 @@ impl Supervisor {
                     if s.mode_selection_noop(m) {
                         return replies;
                     }
-                    s.mode(m);
+                    s.mode(m, now);
                     save = true
                 }
             }
@@ -1116,7 +1148,7 @@ impl Supervisor {
             }
             "wifi-scan" | "wifi-auto" | "wifi-forget" if s.fixed_concurrent() => return replies,
             "wifi-disconnect" if s.fixed_concurrent() => {
-                s.mode(NetMode::Off);
+                s.mode(NetMode::Off, now);
                 save = true;
             }
             "wifi-scan" => s.scan(ssid, false, now),

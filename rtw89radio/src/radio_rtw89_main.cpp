@@ -468,9 +468,12 @@ int main(int argc, char** argv) {
     mtk::RxBaReorder rx_reorder;
 #ifdef RTW89_EXPERIMENTAL_STA
     rx_reorder.set_deliver_late(sta != nullptr);
+    rx_reorder.set_bounded_window(sta != nullptr);
     rtw89::AwdlBurst burst;
+    rtw89::AwdlWait wait;
     std::vector<uint8_t> tap_frame;
     uint64_t tx_busy = 0, tx_overflow = 0, tx_peak = 0;
+    uint64_t preflight = 0, tx_ba_bytes = 0, rx_ba_bytes = 0, rx_ba_retries = 0;
 #endif
     std::array<RxBaSession, 8> rx_ba_sessions{};
     std::deque<PendingRxBaAction> rx_ba_actions;
@@ -621,6 +624,7 @@ int main(int argc, char** argv) {
         const auto tuned = device.current_channel();
 #ifdef RTW89_EXPERIMENTAL_STA
         tx_peak = (std::max)(tx_peak, static_cast<uint64_t>(tx_q.size()));
+        if (sta) wait.polled(now);
 #endif
         if (ba) {
             const auto& stats = device.tx_stats();
@@ -706,8 +710,24 @@ int main(int argc, char** argv) {
                 }
                 const bool ba_peer = ba_candidate &&
                     std::memcmp(frame.data() + 4, ba->peer().data(), ba->peer().size()) == 0;
-                if (ba_peer && ba->active() && ba_schedule_peer == ba->peer() &&
-                    ba_schedule.shouldPause(now_us())) break;
+                if (ba_peer && ba->active()) {
+                    if (ba_schedule_peer == ba->peer() && ba_schedule.shouldPause(now_us())) {
+#ifdef RTW89_EXPERIMENTAL_STA
+                        if (sta) wait.block(rtw89::AwdlWait::Reason::PeerAway, now_us());
+#endif
+                        break;
+                    }
+#ifdef RTW89_EXPERIMENTAL_STA
+                    // A full BA window cannot move until the next poll. Keep both
+                    // MSDUs and the sequence untouched; flush the batch below.
+                    if (sta && device.awdl_aggregate_blocked()) {
+                        ++tx_busy;
+                        ++preflight;
+                        wait.block(rtw89::AwdlWait::Reason::Full, now_us());
+                        break;
+                    }
+#endif
+                }
                 bool amsdu = false;
                 if (ba_peer && ba->amsdu_active() && tx_q.size() >= 2) {
                     // Use only the next queued frame so pairing adds no wait or reordering.
@@ -732,6 +752,7 @@ int main(int argc, char** argv) {
                 if (sent == Rtw8922a::TxResult::Busy) {
 #ifdef RTW89_EXPERIMENTAL_STA
                     ++tx_busy;
+                    if (sta) wait.block(rtw89::AwdlWait::Reason::Full, now_us());
 #endif
                     break; // Retain both MSDUs and poll for TX completions.
                 }
@@ -749,6 +770,9 @@ int main(int argc, char** argv) {
                     ++tx_sent;
                     if (is_data) ++tx_data_sent;
                     if (ba_peer) ba_payload_frames += amsdu ? 2u : 1u;
+#ifdef RTW89_EXPERIMENTAL_STA
+                    if (sta && qos) tx_ba_bytes += qos_frame.size();
+#endif
                     if (amsdu) tx_q.pop_front(); // One extra dequeue for the paired MSDU.
                 }
                 if (sent == Rtw8922a::TxResult::InvalidFrame) ++tx_invalid;
@@ -968,6 +992,12 @@ int main(int argc, char** argv) {
                         })) {
                     ++rx_ba_frames;
                     rx_ba_last_rate = desc.data_rate;
+#ifdef RTW89_EXPERIMENTAL_STA
+                    if (sta) {
+                        rx_ba_bytes += f.size();
+                        if (f[1] & 0x08u) ++rx_ba_retries;
+                    }
+#endif
                     if (desc.ampdu && !rx_ba_aggregate_logged) {
                         log_line("RX Block Ack aggregate: rate=" + rtw89::format_rx_rate(desc.data_rate));
                         rx_ba_aggregate_logged = true;
@@ -1211,6 +1241,19 @@ int main(int argc, char** argv) {
                             st.bulk_rate_fallbacks, tx_busy, tx_peak, tx_overflow, adapter.rx_drops(),
                             sta->tx_wait_dropped(), tap.queued_max, tap.drops, tap.failed,
                             static_cast<unsigned>(device.station_flow().rate()), device.station_flow().failures());
+                // Separate, numeric-only line: the original 23-field flow
+                // record remains readable by older diagnostics.
+                const bool fresh = ba_schedule.known() && ba_schedule.fresh(now_us());
+                std::printf("rtw8922-perf: slide_ready=%llu resync=%llu shm_rx_drop=%u "
+                            "crc=%llu icv=%llu rx_rate=%u tx_rate=%u vht=%llu "
+                            "rx_ba_bytes=%llu tx_ba_bytes=%llu rx_retry=%llu ba_limit=%u "
+                            "preflight=%llu peer_us=%llu full_us=%llu slots_valid=%u slots_here=%u\n",
+                            rx_reorder.slide_released(), rx_reorder.resyncs(), pipe.shm_rx_drops(),
+                            rx_crc, rx_icv, static_cast<unsigned>(rx_ba_last_rate),
+                            static_cast<unsigned>(st.bulk_current_rate), st.bulk_vht_submitted,
+                            rx_ba_bytes, tx_ba_bytes, rx_ba_retries, static_cast<unsigned>(device.awdl_ba_limit()),
+                            preflight, wait.peer_us, wait.full_us, static_cast<unsigned>(fresh),
+                            fresh ? ba_schedule.presentEntries() : 0u);
             }
 #endif
             std::fflush(stdout);

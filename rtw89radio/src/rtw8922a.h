@@ -117,6 +117,10 @@ public:
 #ifdef RTW89_EXPERIMENTAL_STA
     void set_station_rx(RawRxHandler handler) { station_rx_ = std::move(handler); }
     const rtw89::StationFlow& station_flow() const { return tx_[0].station; }
+    bool awdl_aggregate_blocked() const {
+        return rtw89::StationFlow::aggregate_blocked(tx_[0].releases, tx_ba_window_);
+    }
+    uint16_t awdl_ba_limit() const { return tx_ba_window_; }
 #endif
     explicit Rtw8922a(Logger logger);
     ~Rtw8922a();

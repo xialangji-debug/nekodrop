@@ -57,6 +57,12 @@ Use the shared single FIFO TAP writer, MediaTek's once-only late delivery for sk
 RX sequence numbers, and a 5 ms yield window after AWDL data progress. Ambient
 traffic cannot renew it. AWDL keeps the negotiated Block Ack window (up to 60
 in flight), peer capability checks, A-MSDU pairing and report-driven rate ladder.
+Only with the station active, sliding the RX window immediately drains the
+newly contiguous prefix, just like a BAR. Each buffered MPDU keeps its own
+40 ms deadline: multiple expired holes do not wait for successive timers.
+The TX path checks the existing ACH0 limit before constructing an aggregate
+and still publishes pending descriptors and polls both completion sources.
+It neither changes the negotiated window nor consumes a sequence on a wait.
 The separate infrastructure station uses the shared Intel-style TX batch and
 backpressure hooks, with at most eight station data reports outstanding. Only large
 protected unicast station data can step from 6 to 12 to 24 Mb/s on clean reports.
@@ -72,6 +78,25 @@ pressure and drops. Peaks are high-water marks; `sta_rate` is an OFDM hardware
 rate code. These are **not** MB/s. Verify ordinary routing and time a large file
 twice each way with the same phone, AP, channel, width and mode. Check hashes,
 then sleep/wake and repeat. Do not publish raw logs.
+
+The optional companion sample `rtw8922_perf` uses the same five-second cadence.
+Take differences of cumulative counters only within one launch:
+
+- `slide_ready` counts frames immediately released from a new head, `resync`
+  counts restarts of the reorder window. `gaps` in the original record counts
+  timeout releases, not lost packets or the number of holes in each release.
+- `rx_ba_bytes` (including retries) and `tx_ba_bytes` count BA MPDU bytes, not
+  file bytes. `rx_retry` counts retry flags. `crc` and `icv` include unrelated
+  traffic. `shm_rx_drop` is overflow at the radio-to-awdld shared-memory ring.
+- `preflight` is the subset of `tx_busy` polls that avoided rebuilding frames.
+  `peer_us` and `full_us` sum intervals to the next iteration after waiting for
+  the peer schedule or TX capacity. They include RX and station work, not
+  necessarily idle time. `vht` counts bulk VHT submissions.
+- Gauges: `rx_rate` (last BA frame) and `tx_rate` (bulk ladder) are hardware
+  codes, not averages. `ba_limit` is the current in-flight limit, not the
+  peer's advertised window. `slots_here` counts advertised entries out of 16
+  only when `slots_valid=1`; it is not measured dwell time.
+
 The manual CI build also exposes an `rtw8922-staged-*` inspection artifact: compare
 its hashes with the installer job. It is not an installer or a drop-in update.
 

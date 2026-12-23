@@ -185,11 +185,24 @@ FLOW_KEYS = (
     "retry_fail rate_down tx_busy tx_peak tx_drop sta_rx_drop sta_tx_drop tap_peak tap_drop "
     "tap_fail sta_rate sta_fail"
 ).split()
-FLOW_LINE = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?(?:radio: )?rtw8922-flow: " +
-                       " ".join(key + r"=([0-9]{1,20})" for key in FLOW_KEYS))
+PERF_KEYS = (
+    "slide_ready resync shm_rx_drop crc icv rx_rate tx_rate vht rx_ba_bytes tx_ba_bytes "
+    "rx_retry ba_limit preflight peer_us full_us slots_valid slots_here"
+).split()
+
+
+def counter_line(kind, keys):
+    return re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?(?:radio: )?rtw8922-" +
+                      kind + ": " + " ".join(key + r"=([0-9]{1,20})" for key in keys))
+
+
+FLOW_LINE = counter_line("flow", FLOW_KEYS)
+PERF_LINE = counter_line("perf", PERF_KEYS)
 
 
 def progress(path):
+    station_active = False
+    handback = False
     # Never echo raw log lines, credentials, network names or local paths.
     state = {"firmware_alive":False, "channel":None, "awdl_rx":False}
     with path.open(encoding="utf-8-sig", errors="replace") as lines:
@@ -198,18 +211,27 @@ def progress(path):
             if marker and marker[1] in FIXED_MARKERS:
                 if marker[1] == "start":
                     state.pop("rtw8922_flow", None)
+                    state.pop("rtw8922_perf", None)
+                    station_active = True
+                    handback = False
                     state.update(firmware_alive=False, channel=None, awdl_rx=False, rtw8922_sta=[])
+                elif marker[1] == "handback":
+                    station_active = False
+                    handback = True
                 events = state.setdefault("rtw8922_sta", [])
                 events.append(marker[1])
                 del events[:-16]
                 continue
-            if "rtw8922-flow:" in line:
-                events = state.get("rtw8922_sta", [])
-                flow = FLOW_LINE.fullmatch(line.rstrip("\r\n"))
-                if flow and events and "handback" not in events:
-                    values = [int(x) for x in flow.groups()]
+            if "rtw8922-flow:" in line or "rtw8922-perf:" in line:
+                if "rtw8922-flow:" in line:
+                    key, pattern, fields = "rtw8922_flow", FLOW_LINE, FLOW_KEYS
+                else:
+                    key, pattern, fields = "rtw8922_perf", PERF_LINE, PERF_KEYS
+                sample = pattern.fullmatch(line.rstrip("\r\n"))
+                if station_active and sample:
+                    values = [int(x) for x in sample.groups()]
                     if max(values) < 1 << 64:
-                        state["rtw8922_flow"] = dict(zip(FLOW_KEYS, values))
+                        state[key] = dict(zip(fields, values))
                 continue
             if "radio: firmware alive" in line:
                 state.update(firmware_alive=True, channel=None, awdl_rx=False)
@@ -220,7 +242,7 @@ def progress(path):
                 state["awdl_rx"] = True
     state["next"] = ("confirm_tx_on_peer" if state["awdl_rx"] else
                      "awdl_rx" if state["channel"] else "check_radio_start")
-    if "handback" in state.get("rtw8922_sta", []):
+    if handback:
         state["next"] = "verify_windows_wifi"
     state["scope"] = "Log markers only. False means not observed. Verify both transfers and Windows Wi-Fi separately."
     return state

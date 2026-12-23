@@ -47,6 +47,28 @@ class Lab(unittest.TestCase):
             self.assertNotIn("rtw8922_flow", new)
             self.assertEqual(new["rtw8922_sta"], ["start", "resume-confirmed"])
 
+    def test_pressure_counters_are_optional_numeric_and_only_in_active_session(self):
+        sample = ("2026-01-01 11:22:33 radio: rtw8922-perf: slide_ready=61 resync=1 shm_rx_drop=0 "
+                  "crc=11 icv=0 rx_rate=810 tx_rate=552 vht=300 rx_ba_bytes=4294967297 tx_ba_bytes=101 "
+                  "rx_retry=7 ba_limit=60 preflight=1024 peer_us=51 full_us=360 slots_valid=1 slots_here=12\n")
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory)/"run.log"
+            log.write_text("rtw8922-sta: resume\n" + sample)
+            self.assertNotIn("rtw8922_perf", lab.progress(log))
+            lines = "rtw8922-sta: start\n" + sample
+            for bad in ["private-text", "-2", "1 name=private", "18446744073709551616", "12.0"]:
+                lines += sample.replace("slide_ready=61", "slide_ready=99").replace("slots_here=12", "slots_here=" + bad)
+            lines += "rtw8922-sta: handback\n" + "rtw8922-sta: native-ready\n"*17
+            log.write_text(lines + sample.replace("slide_ready=61", "slide_ready=99"))
+            last = lab.progress(log)
+            self.assertEqual(last["rtw8922_perf"]["slide_ready"], 61)
+            self.assertEqual(last["rtw8922_perf"]["rx_ba_bytes"], 4294967297)
+            self.assertEqual(last["next"], "verify_windows_wifi")
+            self.assertNotIn("rtw8922_flow", last)
+            self.assertNotIn("private", json.dumps(last))
+            log.write_text(lines + "rtw8922-sta: start\n")
+            self.assertNotIn("rtw8922_perf", lab.progress(log))
+
     def test_observation(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory)/"run.log"

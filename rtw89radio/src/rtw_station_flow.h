@@ -15,6 +15,11 @@ public:
     bool room(const TxReleaseTracker& ring) const {
         return pending_ < kMaxPending && ring.next_slot().has_value();
     }
+    // Same ACH0 occupancy test as transmit(AggregateBulk). Never pre-empt
+    // validation for a missing agreement, or reserve/release a descriptor.
+    static bool aggregate_blocked(const TxReleaseTracker& ring, uint16_t limit) {
+        return limit != 0 && ring.pending() >= limit;
+    }
     static bool bulk(std::span<const uint8_t> frame) {
         // Protected ToDS unicast data only. Keep association, small control
         // traffic and multicast at the original basic rate.
@@ -58,6 +63,26 @@ private:
     static constexpr std::array<uint16_t, 3> rates_{HwRateV1::Ofdm6, HwRateV1::Ofdm12, HwRateV1::Ofdm24};
     unsigned pending_ = 0, step_ = 0, clean_ = 0;
     uint64_t generation_ = 1, failures_ = 0;
+};
+
+// Time from a blocked head-of-line decision to the next poll iteration,
+// including useful RX and station work. Not a measure of radio airtime.
+struct AwdlWait {
+    enum class Reason { None, PeerAway, Full };
+    Reason reason = Reason::None;
+    uint64_t since = 0, peer_us = 0, full_us = 0;
+
+    void block(Reason why, uint64_t now) {
+        reason = why;
+        since = now;
+    }
+    void polled(uint64_t now) {
+        if (now >= since) {
+            if (reason == Reason::PeerAway) peer_us += now - since;
+            if (reason == Reason::Full) full_us += now - since;
+        }
+        reason = Reason::None;
+    }
 };
 
 // As in mtk_main, yield briefly between bursts instead of taking a 1 ms

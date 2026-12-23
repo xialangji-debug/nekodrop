@@ -56,6 +56,7 @@ public:
   bool valid() const { return _handle != INVALID_HANDLE_VALUE; }
   bool connected() const { return _connected; }
   bool shm_active() const { return _shm && _shm->active(); }
+  uint32_t shm_rx_drops() const { return _shm ? _shm->rx_drops() : 0; }
   uint8_t shm_cap_flag() const { return _shm ? _shm->cap_flag() : 0; }
   HANDLE shm_tx_event() const { return _shm ? _shm->tx_event() : nullptr; }
   bool arm_shm_tx_wait() { return !_connected || !_shm || _shm->arm_tx_wait(); }

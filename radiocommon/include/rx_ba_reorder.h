@@ -37,6 +37,7 @@ public:
     uint16_t seq = 0;
     uint8_t channel = 0;
     int8_t dbm = -127;
+    uint64_t since_us = 0;
     std::vector<uint8_t> data;
   };
 
@@ -46,6 +47,7 @@ public:
     uint8_t tid = 0;
     uint16_t head_seq = 0;
     uint16_t win_size = kMaxWin;
+    uint16_t history = 0;
     uint32_t buffered = 0;
     uint64_t oldest_us = 0;
     uint64_t last_used_us = 0;
@@ -56,6 +58,10 @@ public:
   /* Pass on, once, a frame that comes after the window gave up waiting for it, instead of
    * dropping it as a duplicate: TCP takes it as reordering, not as a loss. */
   void set_deliver_late(bool on) { _deliver_late = on; }
+
+  /* Opt in before ADDBA. As in RxReorder, a held MPDU keeps its own
+   * deadline across partial releases. Existing backends keep their policy. */
+  void set_bounded_window(bool on) { _bounded_window = on; }
 
   template <typename EmitFn>
   void on_addba(const uint8_t peer[6], uint8_t tid, uint16_t ssn, uint16_t win,
@@ -68,6 +74,7 @@ public:
     s->tid = tid;
     s->head_seq = static_cast<uint16_t>(ssn & 0x0fffu);
     s->win_size = (win == 0 || win > kMaxWin) ? kMaxWin : win;
+    s->history = 0;
     s->buffered = 0;
     s->oldest_us = 0;
     s->last_used_us = now_us;
@@ -127,6 +134,15 @@ public:
       return true;
     }
 
+    /* A slide can release a full window at once. A retry of a recently
+     * delivered number (including a late one) is not a sender restart.
+     * Only count numbers actually passed in this session, never pre-SSN. */
+    if (_bounded_window && !idle && diff >= 2048u &&
+        seq_diff(s->head_seq, seq) <= s->history) {
+      _duplicates++;
+      return true;
+    }
+
     /* Behind the window start is a duplicate only within one window of it
      * (iwl_mvm_is_sn_less); further back the sender's numbering moved, and
      * dropping those cut the TID off for 4096 frames (see iwx_rx_ba.h). */
@@ -134,6 +150,7 @@ public:
       flush_all(*s, emit);
       s->skipped.reset();
       s->head_seq = seq;
+      s->history = 0;
       diff = 0;
       _resyncs++;
     }
@@ -142,7 +159,7 @@ public:
     if (diff == 0) {
       s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
-      s->head_seq = static_cast<uint16_t>((s->head_seq + 1u) & 0x0fffu);
+      step_head(*s);
       drain_in_order(*s, now_us, emit);
       return true;
     }
@@ -158,13 +175,19 @@ public:
       const uint16_t new_head =
           static_cast<uint16_t>((seq - s->win_size + 1u) & 0x0fffu);
       advance_to(*s, new_head, emit);
+      if (_bounded_window) {
+        // advance_to stops BEFORE new_head. It may already be buffered,
+        // just as after a BAR. Never leave it behind the next timeout.
+        drain_in_order(*s, now_us, emit);
+        _slide_released += seq_diff(s->head_seq, new_head);
+      }
     }
 
     /* Check again in case window shift moved head_seq onto seq. */
     if (seq == s->head_seq) {
       s->skipped.reset(seq);
       emit(frame, len, channel, dbm);
-      s->head_seq = static_cast<uint16_t>((s->head_seq + 1u) & 0x0fffu);
+      step_head(*s);
       drain_in_order(*s, now_us, emit);
       return true;
     }
@@ -184,6 +207,7 @@ public:
     slot.seq = seq;
     slot.channel = channel;
     slot.dbm = dbm;
+    if (_bounded_window) slot.since_us = now_us;
     slot.data.assign(frame, frame + len);
     if (s->buffered == 0) s->oldest_us = now_us;
     s->buffered++;
@@ -196,6 +220,10 @@ public:
     for (auto &s : _sessions) {
       if (!s.active || s.buffered == 0) continue;
       if (now_us < s.oldest_us || (now_us - s.oldest_us) < kStallTimeoutUs) continue;
+      if (_bounded_window) {
+        expire_window(s, now_us, emit);
+        continue;
+      }
       /* Find the nearest occupied slot ahead of head_seq and jump to it. */
       uint16_t best_diff = kMaxWin;
       for (uint16_t d = 1; d < s.win_size; d++) {
@@ -236,10 +264,40 @@ public:
   uint64_t timeouts() const { return _timeouts; }
   uint64_t resyncs() const { return _resyncs; }
   uint64_t late() const { return _late; }
+  uint64_t slide_released() const { return _slide_released; }
 
 private:
   static uint16_t seq_diff(uint16_t a, uint16_t b) {
     return static_cast<uint16_t>((a - b) & 0x0fffu);
+  }
+
+  void step_head(Session &s) {
+    s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
+    if (_bounded_window && s.history < kLateSpan) ++s.history;
+  }
+
+  template <typename EmitFn>
+  void expire_window(Session &s, uint64_t now_us, EmitFn &&emit) {
+    // Scan only when a deadline is due. Release through the last expired
+    // frame in sequence order; holes after it retain their own deadlines.
+    uint16_t through = 0;
+    uint64_t next = now_us;
+    for (uint16_t d = 0; d < s.win_size; ++d) {
+      const uint16_t seq = static_cast<uint16_t>((s.head_seq + d) & 0x0fffu);
+      const auto &slot = s.slots[seq & (kMaxWin - 1u)];
+      if (!slot.present || slot.seq != seq) continue;
+      if (now_us >= slot.since_us && now_us - slot.since_us >= kStallTimeoutUs) {
+        through = static_cast<uint16_t>(d + 1u);
+        next = now_us;
+      } else if (slot.since_us < next) {
+        next = slot.since_us;
+      }
+    }
+    s.oldest_us = next;
+    if (!through) return;
+    advance_to(s, static_cast<uint16_t>((s.head_seq + through) & 0x0fffu), emit);
+    ++_timeouts;
+    drain_in_order(s, now_us, emit);
   }
 
   Session *find(const uint8_t peer[6], uint8_t tid) {
@@ -275,7 +333,7 @@ private:
       } else {
         s.skipped.set(s.head_seq);
       }
-      s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
+      step_head(s);
     }
   }
 
@@ -288,9 +346,11 @@ private:
       slot.present = false;
       s.skipped.reset(s.head_seq);
       s.buffered--;
-      s.head_seq = static_cast<uint16_t>((s.head_seq + 1u) & 0x0fffu);
+      step_head(s);
     }
-    s.oldest_us = s.buffered > 0 ? now_us : 0;
+    // In bounded mode oldest_us is a lower bound, refreshed on expiration.
+    if (!s.buffered) s.oldest_us = 0;
+    else if (!_bounded_window) s.oldest_us = now_us;
   }
 
   template <typename EmitFn>
@@ -315,7 +375,9 @@ private:
   uint64_t _timeouts = 0;
   uint64_t _resyncs = 0;
   uint64_t _late = 0;
+  uint64_t _slide_released = 0;
   bool _deliver_late = false;
+  bool _bounded_window = false;
 };
 
 } // namespace mtk

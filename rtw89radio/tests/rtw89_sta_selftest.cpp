@@ -363,6 +363,7 @@ void receive_burst() {
 
     mtk::RxBaReorder reorder;
     reorder.set_deliver_late(true);
+    reorder.set_bounded_window(true);
     std::vector<unsigned> delivered;
     const auto emit = [&](const uint8_t* f, size_t n, uint8_t ch, int8_t dbm) {
         CHECK(n == 1500 && ch == 44 && dbm == -45);
@@ -386,16 +387,71 @@ void receive_burst() {
     reorder.on_delba(phone.data(),0,emit);
     CHECK(!feed(2,40024));
 
+    // A frame at the right edge must drain the newly uncovered prefix
+    // before accepting itself. A retry can now trail the head by win + 1.
+    delivered.clear();
+    reorder.on_addba(phone.data(),0,4094,4,41000,emit);
+    CHECK(feed(4095,41001) && feed(0,41002) && feed(1,41003) && delivered.empty());
+    CHECK(feed(2,41004) && delivered == std::vector<unsigned>({4095,0,1,2}));
+    CHECK(reorder.slide_released() == 3);
+    CHECK(feed(4094,41005) && feed(4094,41006));
+    CHECK(delivered == std::vector<unsigned>({4095,0,1,2,4094}));
+    CHECK(reorder.resyncs() == 0 && reorder.duplicates() == 2);
+    reorder.on_delba(phone.data(),0,emit);
+    delivered.clear();
+    reorder.on_addba(phone.data(),0,0,1,42000,emit);
+    CHECK(feed(1,42001) && delivered == std::vector<unsigned>({1}));
+    reorder.on_delba(phone.data(),0,emit);
+    delivered.clear();
+    reorder.on_addba(phone.data(),0,0,64,43000,emit);
+    for (unsigned i=1; i<=64; ++i) CHECK(feed(i,43000+i));
+    CHECK(delivered.size() == 64 && reorder.slide_released() == 66);
+    for (unsigned i=0; i<64; ++i) CHECK(delivered[i] == i+1);
+    reorder.on_delba(phone.data(),0,emit);
+
+    // Thirty-two equally old holes must not cost 32 successive timeouts.
+    delivered.clear();
+    reorder.on_addba(phone.data(),0,0,64,44000,emit);
+    for (unsigned i=1; i<64; i+=2) CHECK(feed(i,44001));
+    reorder.flush_expired(84000,emit);
+    CHECK(delivered.empty());
+    reorder.flush_expired(84001,emit);
+    CHECK(delivered.size() == 32 && reorder.timeouts() == 2);
+    for (unsigned i=0; i<32; ++i) CHECK(delivered[i] == i*2+1);
+    reorder.on_delba(phone.data(),0,emit);
+
+    // Partial progress must neither renew an old deadline nor expire
+    // a younger frame on the far side of an unrelated hole.
+    delivered.clear();
+    reorder.on_addba(phone.data(),0,0,64,85000,emit);
+    CHECK(feed(3,85010) && feed(1,110000) && feed(0,110001) && feed(5,120000));
+    reorder.flush_expired(125009,emit);
+    CHECK(delivered == std::vector<unsigned>({0,1}));
+    reorder.flush_expired(125010,emit);
+    CHECK(delivered == std::vector<unsigned>({0,1,3}));
+    reorder.flush_expired(159999,emit);
+    CHECK(delivered.size() == 3);
+    reorder.flush_expired(160000,emit);
+    CHECK(delivered == std::vector<unsigned>({0,1,3,5}));
+    reorder.on_delba(phone.data(),0,emit);
+
+    // A new ADDBA and a silent sender invalidate the old delivery history.
+    delivered.clear();
+    reorder.on_addba(phone.data(),0,10,2,170000,emit);
+    CHECK(feed(5,170001) && feed(5,5170002));
+    CHECK(delivered == std::vector<unsigned>({5,5}) && reorder.resyncs() == 2);
+    reorder.on_delba(phone.data(),0,emit);
+
     // Replay the same 16 synthetic 64-MPDU windows with and without the
     // concurrent late-delivery policy. One retransmission per window arrives
     // after the reorder deadline, then arrives again as a duplicate.
     for (const bool late : {false,true}) {
         delivered.clear();
         reorder.set_deliver_late(late);
-        reorder.on_addba(phone.data(),0,0,64,50000,emit);
+        reorder.on_addba(phone.data(),0,0,64,6000000,emit);
         for (unsigned burst_no=0; burst_no<16; ++burst_no) {
             const unsigned base = burst_no*64;
-            const uint64_t now = 50000 + burst_no*50000;
+            const uint64_t now = 6000000 + burst_no*50000;
             for (unsigned i=1; i<64; ++i) CHECK(feed(base+i,now+i));
             reorder.flush_expired(now + 41000,emit);
             CHECK(feed(base,now + 41001) && feed(base,now + 41002));
@@ -408,6 +464,34 @@ void receive_burst() {
         }
         reorder.on_delba(phone.data(),0,emit);
     }
+}
+
+void aggregate_pressure() {
+    using namespace rtw89;
+    TxReleaseTracker ring;
+    CHECK(!StationFlow::aggregate_blocked(ring,0));
+    for (uint16_t i=0; i<60; ++i) {
+        CHECK(!StationFlow::aggregate_blocked(ring,60));
+        const auto slot = ring.next_slot();
+        CHECK(slot && *slot == i);
+        ring.commit(*slot);
+    }
+    CHECK(StationFlow::aggregate_blocked(ring,60) && !StationFlow::aggregate_blocked(ring,0));
+    CHECK(ring.unpublished() == 60);
+    ring.mark_published();
+    CHECK(ring.release(0) && StationFlow::aggregate_blocked(ring,60));
+    CHECK(ring.consume(2) && !StationFlow::aggregate_blocked(ring,60));
+    CHECK(StationFlow::aggregate_blocked(ring,59));
+    CHECK(ring.release(1) && !StationFlow::aggregate_blocked(ring,59));
+    AwdlWait wait;
+    wait.block(AwdlWait::Reason::Full,100);
+    wait.polled(140);
+    wait.polled(180);
+    wait.block(AwdlWait::Reason::PeerAway,210);
+    wait.polled(290);
+    wait.block(AwdlWait::Reason::Full,500);
+    wait.polled(490);
+    CHECK(wait.peer_us == 80 && wait.full_us == 40);
 }
 
 void station_window() {
@@ -541,7 +625,9 @@ int main() {
         wait_rx(); std::cout << "PASS firmware wait mixed RX, deferred ownership, bounds and discard\n";
         protected_data(); std::cout << "PASS shared CCMP data, integrity and duplicate rejection\n";
         receive_burst(); std::cout << "PASS bounded AWDL polling and once-only late RX across sequence wrap\n";
+        std::cout << "PASS RX window slide, 32 holes in one deadline and independent younger frames\n";
         std::cout << "PASS synthetic RX, 16 delayed frames: 1008 vs 1024 unique of 1024\n";
+        aggregate_pressure(); std::cout << "PASS aggregate preflight, both release orders and poll wait accounting\n";
         station_window(); std::cout << "PASS shared ring pressure, rate feedback isolation and failed kick\n";
         common_station(44,42);
         common_station(149,155);

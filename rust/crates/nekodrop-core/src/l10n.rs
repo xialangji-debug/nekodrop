@@ -335,7 +335,7 @@ mod tests {
     fn l10n_self_test_and_formatting() {
         let (langs, count) = L::self_test().expect("all 9 locales valid");
         assert_eq!(langs, 9);
-        assert_eq!(count, 1059);
+        assert_eq!(count, 1070);
         assert_eq!(L::t_for("en", "send.unconfirmed"),
             "No final receipt. Check with the receiver before sending again.");
         assert_eq!(L::t_for("zh", "send.unconfirmed"),

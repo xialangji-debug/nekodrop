@@ -500,6 +500,7 @@ function defaultAppState(): AppStateDto {
       quickShareOn: false,
       huaweiShareOn: false,
       xiaomiShareOn: false,
+      xiaomiMode: 'account',
       relayOn: false,
       relayRules: [],
       pluginsOff: [],

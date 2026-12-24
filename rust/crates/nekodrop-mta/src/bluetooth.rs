@@ -9,7 +9,7 @@ use std::{
 use windows::{
     core::{IInspectable, GUID},
     Devices::Bluetooth::{
-        Advertisement::*, BluetoothCacheMode, BluetoothLEDevice, GenericAttributeProfile::*,
+        Advertisement::*, BluetoothAddressType, BluetoothCacheMode, BluetoothLEDevice, GenericAttributeProfile::*,
     },
     Foundation::TypedEventHandler,
     Storage::Streams::{DataReader, DataWriter, IBuffer},
@@ -34,9 +34,28 @@ fn notify(c: &GattLocalCharacteristic, s: &str) -> W<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct PeerAddress {
+    value: u64,
+    kind: BluetoothAddressType,
+}
+
+impl PeerAddress {
+    fn open(self) -> W<BluetoothLEDevice> {
+        if self.kind != BluetoothAddressType::Unspecified {
+            if let Ok(device) = BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
+                self.value, self.kind,
+            ).and_then(|op| op.get()) {
+                return Ok(device);
+            }
+        }
+        BluetoothLEDevice::FromBluetoothAddressAsync(self.value)?.get()
+    }
+}
+
 enum Input {
     Command(Value),
-    Adv(u64, u16, String),
+    Adv(PeerAddress, u16, String),
     Write(Value),
     Done(String),
     Quit,
@@ -62,7 +81,11 @@ fn scan(tx: SyncSender<Input>) -> W<BluetoothLEAdvertisementWatcher> {
                         .trim()
                         .to_owned();
                     if !text.is_empty() {
-                        let _ = tx.try_send(Input::Adv(e.BluetoothAddress()?, id, text));
+                        let address = PeerAddress {
+                            value: e.BluetoothAddress()?,
+                            kind: e.BluetoothAddressType().unwrap_or(BluetoothAddressType::Unspecified),
+                        };
+                        let _ = tx.try_send(Input::Adv(address, id, text));
                     }
                 }
             }
@@ -92,6 +115,18 @@ struct Ads {
     server: GattServiceProvider,
     notify: GattLocalCharacteristic,
 }
+fn restart_advertising(aborted: bool, pending: bool, active: bool) -> bool {
+    aborted && !pending && !active
+}
+
+#[test]
+fn an_aborted_advertiser_waits_for_an_idle_receiver() {
+    assert!(restart_advertising(true, false, false));
+    assert!(!restart_advertising(true, true, false));
+    assert!(!restart_advertising(true, false, true));
+    assert!(!restart_advertising(false, false, false));
+}
+
 impl Drop for Ads {
     fn drop(&mut self) {
         let _ = self.beacon.StopAdvertising();
@@ -236,14 +271,14 @@ fn gatt_pair_must_be_complete_and_from_a_successful_query() {
 }
 
 fn transmit(
-    addr: u64,
+    addr: PeerAddress,
     local: Ipv4Addr,
     name: String,
     paths: Vec<PathBuf>,
     job: Arc<Job>,
 ) -> Result<&'static str> {
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-    let device = BluetoothLEDevice::FromBluetoothAddressAsync(addr)?.get()?;
+    let device = addr.open()?;
     let session = GattSession::FromDeviceIdAsync(&device.BluetoothDeviceId()?)?.get()?;
     session.SetMaintainConnection(true)?;
     let cache = BluetoothCacheMode::Uncached;
@@ -434,12 +469,35 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
     };
     recv.reset()?;
     let mut jobs: HashMap<String, Arc<Job>> = HashMap::new();
-    let mut peers = HashMap::<String, (u64, Instant)>::new();
-    let mut parts = HashMap::<u64, (String, String, Instant)>::new();
+    let mut peers = HashMap::<String, (PeerAddress, Instant)>::new();
+    let mut parts = HashMap::<(u64, i32), (String, String, Instant)>::new();
     let (mut looking, mut visible, mut paused) = (false, false, false);
     let mut retry = Instant::now();
+    let mut health_check = Instant::now();
     loop {
         let now = Instant::now();
+        // WinRT can retain an aborted watcher/provider after Bluetooth recovers.
+        // Check at a fixed cadence, not on every advertisement (#629).
+        if !paused && now >= health_check {
+            health_check = now + Duration::from_secs(4);
+            if looking && watcher.as_ref().is_some_and(|w| {
+                matches!(w.Status(), Ok(BluetoothLEAdvertisementWatcherStatus::Aborted
+                    | BluetoothLEAdvertisementWatcherStatus::Stopped))
+            }) {
+                watcher = None;
+                parts.clear();
+                eprintln!("MTA scan: restarting stopped watcher");
+            }
+            let aborted = visible && ads.as_ref().is_some_and(|a| {
+                [&a.beacon, &a.server].iter().any(|p| {
+                    p.AdvertisementStatus() == Ok(GattServiceProviderAdvertisementStatus::Aborted)
+                })
+            });
+            if restart_advertising(aborted, recv.pending.is_some(), recv.active.is_some()) {
+                ads = None;
+                eprintln!("MTA advertise: restarting aborted provider");
+            }
+        }
         if (!looking || paused) && watcher.is_some() {
             let _ = watcher.take().unwrap().Stop();
             parts.clear();
@@ -490,7 +548,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
             Err(_) | Ok(Input::Quit) => break,
             Ok(Input::Adv(address, kind, text)) if watcher.is_some() => {
                 let p = parts
-                    .entry(address)
+                    .entry((address.value, address.kind.0))
                     .or_insert_with(|| (String::new(), String::new(), Instant::now()));
                 if kind == 0x3333 {
                     p.0 = text

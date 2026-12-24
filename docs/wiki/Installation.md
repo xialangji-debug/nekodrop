@@ -49,7 +49,7 @@
 
 ## 界面语言
 
-支持简体中文、English、繁體中文、日本語、한국어、Français、Español、Русский、Українська 共 9 种语言，在 **设置 → 常规 → 语言 / Language** 里即时切换。欢迎在 [Crowdin](https://crowdin.com/project/nekodrop) 协助校对翻译。
+支持简体中文、English、繁體中文、日本語、한국어、Français、Español、Русский、Українська、ไทย 共 10 种语言，在 **设置 → 常规 → 语言 / Language** 里即时切换。欢迎在 [Crowdin](https://crowdin.com/project/nekodrop) 协助校对翻译。
 
 ## 装好了，然后呢
 

@@ -277,13 +277,20 @@ pub fn country_code_for_region(two_letter_iso_region: &str) -> &'static str {
     }
 }
 
+/// `text` after an ASCII `prefix`, compared ignoring case. The prefix length may fall
+/// inside a multi-byte character of `text`, so `text[..prefix.len()]` could panic.
+fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
 /// Candidate phone number spellings to hash and compare against Apple AirDrop
 /// validation records, matching `ContactsVcf.PhoneSpellings`.
 pub fn phone_spellings(raw: &str, country_code: &str) -> Vec<String> {
     let mut text = raw;
-    if text.len() >= 4 && text[..4].eq_ignore_ascii_case("tel:") {
+    if let Some(number) = strip_prefix_ignore_case(text, "tel:") {
         // URI parameters such as `;ext=42` are not part of the phone number.
-        text = text[4..].split_once(';').map_or(&text[4..], |(num, _)| num);
+        text = number.split_once(';').map_or(number, |(num, _)| num);
     }
     text = text.trim_start();
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
@@ -508,14 +515,14 @@ pub fn parse_vcards(text: &str) -> Vec<VCardContact> {
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("BEGIN:VCARD") {
+        if strip_prefix_ignore_case(trimmed, "BEGIN:VCARD").is_some() {
             if let Some(prev) = current.take() {
                 contacts.push(prev);
             }
             current = Some(VCardContact::default());
             continue;
         }
-        if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("END:VCARD") {
+        if strip_prefix_ignore_case(trimmed, "END:VCARD").is_some() {
             if let Some(done) = current.take() {
                 contacts.push(done);
             }
@@ -555,7 +562,7 @@ pub fn read_contacts_vcf_str(text: &str, country_code: &str) -> VCardHashesResul
     let mut people = 0usize;
 
     for line in unfold_vcard_lines(text) {
-        if line.len() >= 11 && line[..11].eq_ignore_ascii_case("BEGIN:VCARD") {
+        if strip_prefix_ignore_case(&line, "BEGIN:VCARD").is_some() {
             people += 1;
             continue;
         }
@@ -1339,6 +1346,24 @@ cQ+AqXiXJedm8IsArr8jLAHAoB0y/NfWGojj+y/AwUbWa882LFxVb3r0qzrnyf8R
         assert!(result.hashes.contains(&sha256_hex("+14165550123")));
         assert!(result.hashes.contains(&sha256_hex("+8613800138000")));
         assert!(!result.hashes.contains(&sha256_hex("+1416555012342")));
+    }
+
+    #[test]
+    fn reads_vcf_lines_with_multi_byte_text_at_any_offset() {
+        for name in ["王小明", "Zoë Müller", "a王小明", "ab王小明", "😀 Bob"] {
+            let vcf = format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nN:{name};;;;\r\nFN:{name}\r\nORG:{name}\r\n\
+                 TEL:电话 138-0013-8000\r\nEMAIL:friend@example.test\r\nend:vcard\r\n"
+            );
+            let result = read_contacts_vcf_str(&vcf, "86");
+            assert_eq!(result.people, 1);
+            assert!(result.hashes.contains(&sha256_hex("friend@example.test")));
+            assert!(result.hashes.contains(&sha256_hex("+8613800138000")));
+
+            let cards = parse_vcards(&vcf);
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].full_name.as_deref(), Some(name));
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@
  * binding 0. The commands follow itlwm's iwx_auth / iwx_run / iwx_set_key.
  */
 #include "iwx.h"
+#include "iwx_igtk_cmd.h"
 #include "iwx_mld_cmd.h"
 
 #include "plat.h"
@@ -810,16 +811,6 @@ bool IwxDevice::sta_set_mfp(bool on) {
   return true;
 }
 
-/* SEC_MGMT_MULTICAST_KEY_CMD_API_S_VER_2 (new TX API firmware: one 32-byte
- * key field; iwlwifi's iwl_mvm_send_sta_igtk). */
-struct IgtkCmdV2 {
-  uint32_t ctrl_flags;
-  uint8_t igtk[32];
-  uint32_t key_id;
-  uint32_t sta_id;
-  uint64_t receive_seq_cnt;
-};
-
 bool IwxDevice::sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rsc) {
   if (!_sta_sta_added || (key_id != 4 && key_id != 5)) return false;
   if (use_mld()) {
@@ -852,12 +843,7 @@ bool IwxDevice::sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rs
     _sta_igtk_id = static_cast<uint8_t>(key_id);
     return true;
   }
-  IgtkCmdV2 cmd{};
-  cmd.ctrl_flags = htole32(IWX_STA_KEY_FLG_CMAC);
-  std::memcpy(cmd.igtk, key, 16);
-  cmd.key_id = htole32(key_id);
-  cmd.sta_id = htole32(IWX_STATION_ID);
-  cmd.receive_seq_cnt = htole64(rsc);
+  auto cmd = iwx_igtk_cmd_v2(key_id, key, rsc);
   if (!nic_lock()) return false;
   const int err = send_cmd(IWX_MGMT_MCAST_KEY, &cmd, sizeof(cmd), false, nullptr);
   nic_unlock();

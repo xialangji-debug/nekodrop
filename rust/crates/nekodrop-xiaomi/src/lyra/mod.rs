@@ -58,6 +58,7 @@ use auth::{open, seal, Account};
 use link::Link;
 
 mod express;
+mod public;
 mod session;
 
 mod transfer;

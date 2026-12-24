@@ -20,13 +20,17 @@
 </p>
 
 <p align="center">
-  <a href="#コミュニティ"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="../badges/platform.svg">
   <img alt="speed" src="../badges/speed.svg">
-  <img alt="protocols" src="../badges/protocols.svg">
   <img alt="card" src="../badges/card.svg">
-  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue?logo=gnu&logoColor=white">
-  <a href="#スポンサー"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-946ce6?logo=githubsponsors&logoColor=white"></a>
+  <br>
+  <img alt="protocols" src="../badges/protocols.svg">
+  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-0d9488?style=flat&labelColor=18181b&logo=gnu&logoColor=white">
+  <br>
+  <a href="#コミュニティ"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-6366f1?style=flat&labelColor=18181b&logo=qq&logoColor=white"></a>
+  <a href="https://olud.ai/project/zheznanohana-nekodrop.html" target="_blank" rel="noopener noreferrer"><img alt="olud.ai" src="https://olud.ai/badge.php?tool=zheznanohana-nekodrop" height="20"></a>
+  <a href="#スポンサー"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-6366f1?style=flat&labelColor=18181b&logo=githubsponsors&logoColor=white"></a>
+  <a href="https://ironbee.ai/?utm_source=github&amp;utm_medium=badge&amp;utm_campaign=opensource&amp;utm_content=zheznanohana/nekodrop" target="_blank" rel="noopener noreferrer"><img alt="Sponsored by IronBee" src="https://console.ironbee.ai/badges/sponsored-by-ironbee.svg" height="20"></a>
 </p>
 
 <p align="center">
@@ -67,7 +71,7 @@
 |---|---|---|---|
 | **Apple AirDrop**（ネイティブ AWDL） | iPhone · iPad · Mac | ✅ ネイティブ不要 | Apple の AirDrop シートに直接表示。最大 **74.6 MB/s** 実測；**「連絡先のみ」**（Apple ID サインインまたは Mac 証明書インポート）および iOS / iPadOS 26.x に対応 |
 | **OPPO Share**（実験的） | OPPO · OnePlus · realme | ✅ ネイティブ不要 | 同一 Wi-Fi LAN 内で BLE レーダー自動検出・高速双方向転送。プライバシー保護付き BLE 診断スキャナ内蔵（オプトイン） |
-| **Xiaomi Share**（HyperOS / MIUI、実験的） | Xiaomi、Redmi、HyperOS / MIUI | ✅ 標準機能 | 初回のみ NekoDrop で QR コードから Xiaomi アカウントにログイン。以降は同一 LAN 内のネイティブ Lyra / mDNS で PC ↔ スマホの送受信ができ、都度の QR・ADB・Xiaomi PC Manager は不要です。実機検証：PC → スマホは Xiaomi 12S Ultra と 17 Pro Max、スマホ → PC は Xiaomi 12S Ultra と 17 Pro Max。旧端末向けの QR 受信も引き続き利用できます |
+| **Xiaomi Share**（HyperOS / MIUI、実験的） | Xiaomi、Redmi、HyperOS / MIUI | ✅ 標準機能 | 初回のみ NekoDrop で QR コードから Xiaomi アカウントにログインするか、Xiaomi Share モードで **すべての人（サインイン不要）** を選択します。以降は同一 LAN 内のネイティブ Lyra / mDNS で PC ↔ スマホの送受信ができ、都度の QR・ADB・Xiaomi PC Manager は不要です。実機検証：PC → スマホは Xiaomi 12S Ultra と 17 Pro Max、スマホ → PC は Xiaomi 12S Ultra と 17 Pro Max。旧端末向けの QR 受信も引き続き利用できます |
 | **Google Quick Share**（実験的） | Pixel · Samsung · その他 Quick Share 内蔵 Android | ✅ ネイティブ不要 | 同一 LAN 内で双方向送受信（受信前に両端末の認証コードを確認）。スマホ側の公開範囲は「すべてのユーザー」に設定が必要。Wi-Fi Direct と連絡先モードは未対応（オプトイン；[#128](../../../../issues/128) で機種報告歓迎） |
 | **Huawei Share**（実験的） | Huawei · HarmonyOS スマホ / タブレット | ✅ ネイティブ不要 | 同一 LAN 内で双方向送受信（初回は「すべての人に公開」設定が必要）。[anDrop](https://github.com/TakeruF/androp) の Huawei Share 実装（GPL-3.0）をベースにしており、Windows 実機での Huawei 端末検証は未実施（オプトイン） |
 | **LocalSend**（v2、実験的） | Android · iOS · macOS · Windows · Linux | 相手に LocalSend が必要 | 相互 TLS クライアント証明書対応の汎用 LAN フォールバック。AirDrop と同じレーダー・送信 UI を共有（オプトイン） |

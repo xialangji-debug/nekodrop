@@ -128,6 +128,15 @@ impl Ui {
         if self.prefs.busy {
             return;
         }
+        let current_xiaomi_mode = if self.state.xiaomi_mode == "everyone" {
+            "everyone"
+        } else {
+            "account"
+        };
+        let xiaomi_mode = self.prefs.xiaomi_mode.unwrap_or(current_xiaomi_mode);
+        if xiaomi_mode != current_xiaomi_mode {
+            patch["XiaomiMode"] = json!(xiaomi_mode);
+        }
         if let Some([info, agent]) = &self.prefs.headers {
             let info = info.read(cx).text.trim();
             let agent = agent.read(cx).text.trim();
@@ -269,6 +278,9 @@ impl Ui {
             2 => return self.apple_section(cx),
             3 => {
                 let has=|id:&str|self.demo || self.state.available.contains(&id);
+                let xiaomi_everyone = self.prefs.xiaomi_mode.unwrap_or(
+                    if self.state.xiaomi_mode == "everyone" { "everyone" } else { "account" },
+                ) == "everyone";
                 let mut top=16.;
                 for (key,module,title_key,desc_key) in [
                     (5,"mta","mta.on","mta.onHint"),
@@ -280,7 +292,7 @@ impl Ui {
                 ]{
                     if !has(module){continue}
                     let title=L::t(title_key);
-                    let desc=L::t(desc_key);
+                    let desc=L::t(if module=="xiaomi" && xiaomi_everyone { "mx.mode.everyoneHint" } else { desc_key });
                     let badge=L::t("aid.experimental");
                     if module=="xiaomi" {
                         let (next,height)=self.xiaomi_card(list,top,format!("{title}  ·  {badge}"),desc,cx);
@@ -288,6 +300,7 @@ impl Ui {
                         continue
                     }
                     let mut protocol=forms::Group::new();
+                    let desc=thai::wrap(cx,desc,432.,12.);
                     let detail=forms::height(cx,&desc,432.);
                     protocol.append(48.+detail,div()
                         .child(at(32.,12.,432.,20.).flex().items_center().gap(px(8.))
@@ -299,7 +312,7 @@ impl Ui {
                         if let Ok(pc) = std::env::var("COMPUTERNAME") {
                             let pc = pc.trim();
                             if !pc.is_empty() && pc.chars().count() < 8 {
-                                let warn = L::f("mta.shortName", &[&pc]);
+                                let warn = thai::wrap(cx, L::f("mta.shortName", &[&pc]), 464., 12.);
                                 let wh = forms::height(cx, &warn, 464.);
                                 protocol.append(
                                     22. + wh,
@@ -310,7 +323,7 @@ impl Ui {
                             }
                         }
                         // This scan can diagnose a disabled protocol too.
-                        let hint=L::t("mta.diagHint");
+                        let hint=thai::wrap(cx,L::t("mta.diagHint"),464.,12.);
                         let h=forms::height(cx,&hint,464.);
                         protocol.append(92.+h,div()
                             .child(forms::rule(56.,0.))
@@ -320,7 +333,7 @@ impl Ui {
                                 80600,cx,|s,_,_|s.dispatch(live::Action::Report))));
                     }
                     if module == "mtav1" && self.state.wifi["mode"].as_str() == Some("concurrent") {
-                        let warn = L::t("mtav1.concurrentHint");
+                        let warn = thai::wrap(cx, L::t("mtav1.concurrentHint"), 464., 12.);
                         let wh = forms::height(cx, &warn, 464.);
                         protocol.append(
                             22. + wh,
@@ -496,7 +509,7 @@ impl Ui {
         let sep = sy + 38.;
         let ky = sep + 12.;
         let on = draft.on.unwrap_or(self.state.relay_on);
-        let keep_hint=L::t("mta.keepLocalHint");
+        let keep_hint=thai::wrap(cx,L::t("mta.keepLocalHint"),408.,12.);
         let keep_h=forms::height(cx,&keep_hint,408.);
         let h = if on {ky+40.+keep_h-y}else{48.+detail};
 

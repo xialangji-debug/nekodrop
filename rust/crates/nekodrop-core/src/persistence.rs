@@ -156,6 +156,12 @@ impl SettingsRepository {
             doc.insert("CustomSaveFolder".into(), folder.clone());
         }
 
+        if let Some(mode) = fields.get("XiaomiMode") {
+            if !matches!(mode.as_str(), Some("account" | "everyone")) {
+                return Err(invalid("invalid XiaomiMode"));
+            }
+        }
+
         // An explicit mode takes precedence over the legacy Ask flag.
         if let Some(mode) = fields.get("AutoAcceptMode") {
             if !matches!(mode.as_str(), Some("off" | "contacts" | "everyone")) {

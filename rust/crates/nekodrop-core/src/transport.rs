@@ -179,13 +179,14 @@ impl Launch {
             let identity = AppPaths::data_dir()
                 .ok()
                 .map(|data| identity::apple_identity_dir(&data));
-            if settings.apple_id_on && !identity.as_deref().is_some_and(has_apple_identity) {
+            let opts = AirdropOptions::from_settings(&mut settings, preserve, identity);
+            opts.check_identity()?;
+            if opts.apple_id_on && !opts.identity_dir.as_deref().is_some_and(has_apple_identity) {
                 self.emit(
                     "protocol.log",
                     json!({"line":"AirDrop: the Apple ID identity is on but incomplete; starting without it"}),
                 );
             }
-            let opts = AirdropOptions::from_settings(&mut settings, preserve, identity);
             let mut engine = AirdropEngine::start_with_spec(
                 &crate::airdrop_engine::build_launch_spec(binary, &opts),
             )
@@ -209,6 +210,15 @@ impl Launch {
         }
         if self.name == "xiaomi-lyra" {
             args.push("--lyra".into());
+            args.push("--xiaomi-mode".into());
+            args.push(
+                if settings.xiaomi_mode == "everyone" {
+                    "everyone"
+                } else {
+                    "account"
+                }
+                .into(),
+            );
         }
         let mut worker =
             BridgeWorker::spawn(&binary, &args, Some(&self.app), &[]).map_err(|e| e.to_string())?;
@@ -336,6 +346,7 @@ impl ShareProtocol for Adapter {
                     && old.apple_id_on == s.apple_id_on
                     && old.media_format == s.media_format
                     && old.receive == s.receive
+                    && (self.name != "xiaomi-lyra" || old.xiaomi_mode == s.xiaomi_mode)
             }) {
                 return false;
             }

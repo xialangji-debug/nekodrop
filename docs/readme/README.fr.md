@@ -20,13 +20,17 @@
 </p>
 
 <p align="center">
-  <a href="#communauté"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="../badges/platform.svg">
   <img alt="speed" src="../badges/speed.svg">
-  <img alt="protocols" src="../badges/protocols.svg">
   <img alt="card" src="../badges/card.svg">
-  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue?logo=gnu&logoColor=white">
-  <a href="#soutenir"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-946ce6?logo=githubsponsors&logoColor=white"></a>
+  <br>
+  <img alt="protocols" src="../badges/protocols.svg">
+  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-0d9488?style=flat&labelColor=18181b&logo=gnu&logoColor=white">
+  <br>
+  <a href="#communauté"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-6366f1?style=flat&labelColor=18181b&logo=qq&logoColor=white"></a>
+  <a href="https://olud.ai/project/zheznanohana-nekodrop.html" target="_blank" rel="noopener noreferrer"><img alt="olud.ai" src="https://olud.ai/badge.php?tool=zheznanohana-nekodrop" height="20"></a>
+  <a href="#soutenir"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-6366f1?style=flat&labelColor=18181b&logo=githubsponsors&logoColor=white"></a>
+  <a href="https://ironbee.ai/?utm_source=github&amp;utm_medium=badge&amp;utm_campaign=opensource&amp;utm_content=zheznanohana/nekodrop" target="_blank" rel="noopener noreferrer"><img alt="Sponsored by IronBee" src="https://console.ironbee.ai/badges/sponsored-by-ironbee.svg" height="20"></a>
 </p>
 
 <p align="center">
@@ -67,7 +71,7 @@
 |---|---|---|---|
 | **Apple AirDrop** (AWDL natif) | iPhone · iPad · Mac | ✅ Natif | Apparaît directement dans la feuille AirDrop d'Apple ; jusqu'à **74,6 Mo/s** ; prend en charge **Contacts uniquement** (connexion Apple ID ou import de certificat Mac) et iOS / iPadOS 26.x |
 | **OPPO Share** (expérimental) | OPPO · OnePlus · realme | ✅ Natif | Découverte radar BLE et transferts LAN rapides bidirectionnels sur le même Wi-Fi, plus scanner BLE de diagnostic anonymisé (opt-in) |
-| **Xiaomi Share** (HyperOS / MIUI, expérimental) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Intégré | Connectez-vous une seule fois par QR à un compte Xiaomi dans NekoDrop. Lyra / mDNS natif permet ensuite l’envoi et la réception entre PC et téléphone sur le même LAN, sans QR par transfert, ADB ni Xiaomi PC Manager. Testé sur matériel : PC → téléphone avec Xiaomi 12S Ultra et 17 Pro Max ; téléphone → PC avec Xiaomi 12S Ultra et 17 Pro Max. La réception par QR reste disponible pour les appareils anciens |
+| **Xiaomi Share** (HyperOS / MIUI, expérimental) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Intégré | Connectez-vous une seule fois par QR à un compte Xiaomi dans NekoDrop ou choisissez **Tout le monde (sans connexion)** dans le mode Xiaomi Share. Lyra / mDNS natif permet ensuite l’envoi et la réception entre PC et téléphone sur le même LAN, sans QR par transfert, ADB ni Xiaomi PC Manager. Testé sur matériel : PC → téléphone avec Xiaomi 12S Ultra et 17 Pro Max ; téléphone → PC avec Xiaomi 12S Ultra et 17 Pro Max. La réception par QR reste disponible pour les appareils anciens |
 | **Google Quick Share** (expérimental) | Pixel · Samsung · autres Android avec Quick Share intégré | ✅ Natif | Bidirectionnel sur le même LAN ; vérifiez le code sur les deux appareils avant d'accepter. Réglez la visibilité sur Tout le monde ; pas de Wi-Fi Direct ni mode contacts pour l'instant (opt-in ; signalez votre modèle dans [#128](../../../../issues/128)) |
 | **Huawei Share** (expérimental) | Téléphones et tablettes Huawei · HarmonyOS | ✅ Natif | Bidirectionnel sur le même LAN ; réglez le téléphone sur Tout le monde pour le premier transfert. Basé sur l'implémentation Huawei Share d'[anDrop](https://github.com/TakeruF/androp) (GPL-3.0) ; non encore testé sur Windows avec un appareil Huawei (opt-in) |
 | **LocalSend** (v2, expérimental) | Android · iOS · macOS · Windows · Linux | App LocalSend requise | Solution de secours LAN universelle avec certificats TLS mutuels, partageant le même radar et la même interface qu'AirDrop (opt-in) |

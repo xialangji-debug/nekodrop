@@ -16,6 +16,7 @@ pub struct Profile {
     pub app_password: Option<Entity<Edit>>,
     pub identity: Value,
     pub xiaomi: Value,
+    pub xiaomi_mode: Option<&'static str>,
     pub installed: Value,
     pub shop: shop::Shop,
     pub busy: bool,
@@ -202,7 +203,7 @@ impl Ui {
         let y = account.row(
             cx,
             format!("{}  ·  {}", L::t("aid.on"), L::t("aid.experimental")),
-            L::t("aid.onHint"),
+            L::t(self.state.airdrop_issue.filter(|_| enabled).unwrap_or("aid.onHint")),
             40.,
             false,
         );
@@ -345,6 +346,7 @@ impl Ui {
         } else {
             L::t("aid.none")
         };
+        let summary = thai::wrap(cx, summary, 488., 12.);
         let lines = forms::height(cx, &summary, 488.);
         d = d
             .child(forms::surface(top, 136. + lines))
@@ -418,7 +420,7 @@ impl Ui {
             }));
         }
         let expanded = self.prefs.advanced_headers;
-        let hint = L::t("aid.headersHint");
+        let hint = thai::wrap(cx, L::t("aid.headersHint"), 488., 12.);
         let detail = forms::height(cx, &hint, 488.);
         let h = if expanded { 204. + detail } else { 52. };
         d = d.child(forms::surface(top, h)).child(click(
@@ -452,7 +454,7 @@ impl Ui {
         }
         top += h + forms::GAP;
         for key in ["aid.howAppleId", "aid.howMac"] {
-            let text = L::t(key);
+            let text = thai::wrap(cx, L::t(key), 488., 12.);
             let h = forms::height(cx, &text, 488.);
             d = d.child(forms::note(32., top + 8., 488., h, text));
             top += h + 12.;

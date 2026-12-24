@@ -277,7 +277,7 @@ async fn drive(
      match toast_action(uri,&settings) {
          Some(ToastAction::Answer(token,accept,always))=>l.send(Action::Transfer("answer_toast",json!({"token":token,"accept":accept,"alwaysAccept":always}))),
          Some(ToastAction::Link(url))=>{let _=cx.update(|cx|cx.open_url(&url));}
-         Some(ToastAction::Folder(path))=>{let _=std::process::Command::new("explorer.exe").arg(path).spawn();}
+         Some(ToastAction::Folder(path))=>{let _=std::process::Command::new("explorer.exe").arg(super::pages::shell_display_path(&path)).spawn();}
          Some(ToastAction::Copy(record))=>{std::thread::spawn(move || copy_received(record));}
          Some(ToastAction::Update)=>{open=Some(Settings);tab=Some(7);}
          _=>open=Some(Main),

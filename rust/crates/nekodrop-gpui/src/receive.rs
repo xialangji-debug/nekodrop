@@ -7,7 +7,10 @@ fn char_w(c: char, size: f32) -> f32 {
     if (c as u32) >= 0x2E80 { size } else { 0.55 * size }
 }
 // Greedy wrap for translated hint sentences inside the popup's fixed width.
-fn wrap(text: &str, width: f32, size: f32) -> Vec<String> {
+fn wrap(cx: &App, text: &str, width: f32, size: f32) -> Vec<String> {
+    if thai::has_thai(text) {
+        return thai::wrap(cx, text.to_owned(), width, size).split('\n').map(str::to_owned).collect();
+    }
     let mut out: Vec<String> = Vec::new();
     let mut line = String::new();
     let mut w = 0.;
@@ -143,7 +146,7 @@ impl Ui {
             y += 32.;
         }
         if !hint.is_empty() {
-            let lines = wrap(&hint, 238., 11.);
+            let lines = wrap(cx, &hint, 238., 11.);
             let h = lines.len() as f32 * 16.;
             menu = menu.child(
                 at(12., y + 6., 238., h)

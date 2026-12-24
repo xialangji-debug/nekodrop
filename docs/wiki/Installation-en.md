@@ -49,7 +49,7 @@ Not sure which mode fits best? See [Modes](Modes-Concurrent-vs-On-Demand-en).
 
 ## Language
 
-The UI ships in 9 languages — 简体中文, English, 繁體中文, 日本語, 한국어, Français, Español, Русский, and Українська — with instant switching under **Settings → General → Language**. Help improve translations on [Crowdin](https://crowdin.com/project/nekodrop).
+The UI ships in 10 languages — 简体中文, English, 繁體中文, 日本語, 한국어, Français, Español, Русский, Українська, and ไทย — with instant switching under **Settings → General → Language**. Help improve translations on [Crowdin](https://crowdin.com/project/nekodrop).
 
 ## Next
 

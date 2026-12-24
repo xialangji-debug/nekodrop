@@ -132,8 +132,9 @@ impl Ui {
         use forms::{END, GAP, Group};
         let mut root = div().relative().w_full();
         let mut top = 16.;
-        let admin = pages::admin_hint_height();
-        if admin > 0. {
+        if nekodrop_win_platform::uac::is_elevated() {
+            let note = thai::wrap(cx, L::t("set.adminDrag"), 456., 12.);
+            let admin = forms::height(cx, &note, 456.).max(18.) + 24.;
             root = root
                 .child(forms::surface(top, admin))
                 .child(icon(40., top + 20., "\u{e7ba}", 16., 0xd08010))
@@ -142,12 +143,12 @@ impl Ui {
                     top + 12.,
                     456.,
                     admin - 20.,
-                    L::t("set.adminDrag"),
+                    note,
                 ));
             top += admin + GAP;
         }
         let mut name = Group::new();
-        let note = L::t("set.nameHint");
+        let note = thai::wrap(cx, L::t("set.nameHint"), 488., 12.);
         let h = forms::height(cx, &note, 488.);
         name.append(
             88. + h,

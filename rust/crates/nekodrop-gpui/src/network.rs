@@ -296,7 +296,7 @@ impl Ui {
             let label = L::t(key);
             let stack = pages::measure_text(cx, &label, 13., FontWeight::SEMIBOLD) + w > 472.;
             let offset = if stack { 40. } else { 0. };
-            let hint = L::t(&format!("{key}Hint"));
+            let hint = thai::wrap(cx, L::t(&format!("{key}Hint")), 488., 12.);
             let lines = forms::height(cx, &hint, 488.);
             parent.append(
                 offset + 60. + lines,

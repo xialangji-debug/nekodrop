@@ -552,13 +552,23 @@
                       <TextBlock Text="{local:T aid.experimental}" FontSize="11" Foreground="{DynamicResource Warn}"/>
                     </Border>
                   </StackPanel>
-                  <TextBlock Text="{local:T mx.onHint}" Style="{StaticResource Sub12}" TextWrapping="Wrap"
+                  <TextBlock x:Name="XiaomiModeDescription" Text="{local:T mx.onHint}" Style="{StaticResource Sub12}" TextWrapping="Wrap"
                              Margin="0,2,0,0"/>
                   <TextBlock Text="{local:T mx.deviceName}" Style="{StaticResource Sub12}"
                              TextWrapping="Wrap" Margin="0,6,0,0"
                              Foreground="{DynamicResource Warn}"/>
                 </StackPanel>
               </DockPanel>
+              <Border Style="{DynamicResource SegmentBox}" HorizontalAlignment="Left" Margin="0,10,0,0">
+                <StackPanel Orientation="Horizontal">
+                  <RadioButton x:Name="XiaomiModeAccount" Style="{DynamicResource Segment}"
+                               Content="{local:T mx.mode.account}" GroupName="xiaomimode"
+                               Checked="XiaomiMode_Changed"/>
+                  <RadioButton x:Name="XiaomiModeEveryone" Style="{DynamicResource Segment}"
+                               Content="{local:T mx.mode.everyone}" GroupName="xiaomimode"
+                               Checked="XiaomiMode_Changed"/>
+                </StackPanel>
+              </Border>
               <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                 <Button x:Name="XiaomiAccountShortcutButton" Style="{DynamicResource WinButton}"
                         Height="30" MinWidth="132" Padding="11,0"

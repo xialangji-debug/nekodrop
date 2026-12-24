@@ -535,7 +535,7 @@ impl Ui {
         } else {
             card.to_owned()
         };
-        let hint=L::t("set.card.hint");
+        let hint=thai::wrap(cx,L::t("set.card.hint"),488.,12.);
         let hint_h=forms::height(cx,&hint,488.);
         let has_width = !choices(frame, 3).is_empty();
         let mut tuning = div();

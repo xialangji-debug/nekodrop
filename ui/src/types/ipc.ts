@@ -267,6 +267,7 @@ export interface SettingsDto {
   quickShareOn: boolean;
   huaweiShareOn: boolean;
   xiaomiShareOn: boolean;
+  xiaomiMode: 'account' | 'everyone';
   relayOn: boolean;
   relayRules: RelayRuleDto[];
   pluginsOff: string[];

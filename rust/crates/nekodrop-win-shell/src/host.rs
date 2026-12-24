@@ -1027,7 +1027,9 @@ fn run(
                                 }
                             }
                             settings = new;
-                            tray.update(&snap, started.elapsed().as_millis() as u64, true);
+                            if tray.update(&snap, started.elapsed().as_millis() as u64, true) {
+                                SetTimer(hwnd, TRAY_RETRY_TIMER, 3000, None);
+                            }
                             if snapshot.staged != snap.staged
                                 || snapshot.invalid_staged != snap.invalid_staged
                             {

@@ -83,6 +83,8 @@ pub struct Snapshot {
     pub folder: String,
     pub protocols: Vec<String>,
     pub online: bool,
+    // Kept separately from transient errors: another protocol may still be online.
+    pub airdrop_issue: Option<&'static str>,
     pub error: String,
     pub files: Vec<String>,
     pub default_dispatch:Value,
@@ -101,6 +103,7 @@ pub struct Snapshot {
     pub sort_language: String,
     pub identity_revision:u64,
     pub auto_accept: String,
+    pub xiaomi_mode: String,
     pub original_media:bool,
     pub heic:bool,
     pub trusted:Vec<String>,
@@ -300,7 +303,57 @@ fn linked_settings_reload_invalidates_old_edits_and_recovers() {
     assert!(!s.links_invalid && s.link_notice.is_empty());
 }
 
+#[test]
+fn airdrop_identity_notice_survives_retries_until_airdrop_is_ready() {
+    let mut s = Snapshot { online: true, ..Default::default() };
+    let missing = json!({"event":"protocol.failed","protocol":"airdrop",
+        "data":{"reason":nekodrop_core::airdrop_engine::TPM_IDENTITY_INCOMPLETE}});
+    assert!(s.airdrop_failure(&missing));
+    assert_eq!(s.airdrop_issue, Some("aid.tpmIncomplete"));
+    for event in [
+        json!({"protocol":"airdrop","event":"protocol.started"}),
+        json!({"protocol":"airdrop","event":"protocol.stopped"}),
+        json!({"protocol":"quickshare","event":"protocol.event","data":{"event":"ready"}}),
+        json!({"protocol":"localsend","event":"protocol.event",
+            "data":{"event":"fatal","reason":"no_certificate"}}),
+    ] {
+        assert!(!s.airdrop_failure(&event));
+        assert_eq!(s.airdrop_issue, Some("aid.tpmIncomplete"));
+    }
+    assert!(s.airdrop_failure(&json!({"protocol":"airdrop","event":"protocol.event",
+        "data":{"event":"fatal","reason":"no_certificate","detail":"private detail"}})));
+    assert_eq!(s.airdrop_issue, Some("aid.airCertificate"));
+    assert!(s.online);
+    assert!(!s.airdrop_failure(&json!({"protocol":"airdrop","event":"protocol.event",
+        "data":{"event":"ready"}})));
+    assert_eq!(s.airdrop_issue, None);
+}
+
 impl Snapshot {
+    // Consume only identity failures. A spawned process has not yet loaded its
+    // certificate, so wait for the worker's own ready event before clearing.
+    fn airdrop_failure(&mut self, v: &Value) -> bool {
+        use nekodrop_core::airdrop_engine::TPM_IDENTITY_INCOMPLETE;
+        if v["protocol"] != "airdrop" {
+            return false;
+        }
+        let data = &v["data"];
+        match (v["event"].as_str(), data["event"].as_str(), data["reason"].as_str()) {
+            (Some("protocol.failed"), _, Some(TPM_IDENTITY_INCOMPLETE)) => {
+                self.airdrop_issue = Some("aid.tpmIncomplete");
+            }
+            (Some("protocol.event"), Some("fatal"), Some("no_certificate")) => {
+                self.airdrop_issue = Some("aid.airCertificate");
+            }
+            (Some("protocol.event"), Some("ready"), _) => {
+                self.airdrop_issue = None;
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn reload_links(&mut self, value: &Value) {
         let parsed = nekodrop_core::linked_devices::Book::load(value);
         self.links_invalid = parsed.is_none();
@@ -746,6 +799,10 @@ impl EngineLog {
         let Some(body) = self.format_frame(v, std::time::Instant::now()) else {
             return;
         };
+        self.enqueue(&body);
+    }
+
+    fn enqueue(&self, body: &str) {
         let (h, m, s, ms) = local_hms_ms();
         let line = format!("{h:02}:{m:02}:{s:02}.{ms:03} {body}\n");
         if let Some(tx) = &self.tx {
@@ -960,6 +1017,9 @@ async fn run(
     let mut engine_log = EngineLog::open(
         cfg!(not(test)).then(|| d.core.paths().settings.with_file_name("engine.log")),
     );
+    // A protocol "ready" event does not imply the desktop restarted (#626).
+    // These best-effort lifecycle markers carry no arguments or user data.
+    engine_log.enqueue("desktop: runtime started");
     let mut check_receiver = tokio::time::interval(Duration::from_secs(60));
     check_receiver.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut repair: Option<tokio::task::AbortHandle> = None;
@@ -1067,7 +1127,10 @@ async fn run(
             }
             Input::Radio(sig) => radio.handle(sig, &d.core, tr.is_looking()).await,
             Input::Command(cmd) => {
-                let Some(cmd) = cmd else { break };
+                let Some(cmd) = cmd else {
+                    engine_log.enqueue("desktop: command channel closed");
+                    break;
+                };
                 dirty = true;
                 s.error.clear();
                 match cmd {
@@ -1095,7 +1158,10 @@ async fn run(
                         s.mcp.tune=s.mcp.write && tune;
                         if !s.mcp.tune {access.restore(&d);}
                     }
-                    Action::Stop => break,
+                    Action::Stop => {
+                        engine_log.enqueue("desktop: stop requested");
+                        break;
+                    }
                     Action::Request("hardware_options",args,tx)=>{
                         let result=(||->Reply{
                             let commands = args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))?;
@@ -1503,6 +1569,7 @@ async fn run(
                 }
             }
             Input::Frame(ev) => match ev {
+                Ok(v) if s.airdrop_failure(&v) => dirty = true,
                 Ok(v) => match v["event"].as_str().unwrap_or("") {
                     "protocol.log" if v["protocol"] == "airdrop" => {
                         if let Some(line) = v["data"]["line"].as_str().filter(|line| speed_metric(line)) {
@@ -1643,6 +1710,10 @@ async fn run(
                         s.sync_modules(&modules, settings.finder_look);
                         if settings.language != prev_language {
                             L::use_lang(&settings.language);
+                        }
+                        if !settings.discoverable {
+                            // The worker is being removed, so no ready event will follow.
+                            s.airdrop_issue = None;
                         }
                         if !was_enabled && settings.apple_id_on {renewal.retry(std::time::Instant::now());}
                         tr.reconcile(&d.core, &settings);
@@ -1843,6 +1914,11 @@ async fn run(
                     s.sort_language = settings.sort_folder_language.clone();
                     s.contacts = settings.receive == "contacts";
                     s.auto_accept = settings.auto_accept_mode.clone();
+                    s.xiaomi_mode = if settings.xiaomi_mode == "everyone" {
+                        "everyone".to_string()
+                    } else {
+                        "account".to_string()
+                    };
                     s.original_media=settings.media_format=="original";
                     s.heic=settings.auto_convert_heic;
                     s.trusted=settings.always_accept.clone();

@@ -510,6 +510,13 @@ pub fn tray_refresh_due(
     state_changed || !progress || now_ms.saturating_sub(last_text_ms) >= 1000
 }
 
+// A failed modify and immediate re-add can happen without TaskbarCreated.
+// Schedule only on the falling edge: resetting a live timer for every progress
+// event could postpone recovery indefinitely.
+fn registration_lost(before: bool, after: bool) -> bool {
+    before && !after
+}
+
 pub struct TrayIconHost {
     size:u32,
     next_dpi_check:u64,
@@ -583,7 +590,9 @@ impl TrayIconHost {
         self.ensure_registered()
     }
 
-    pub fn update(&mut self, snapshot: &ShellUiSnapshot, now_ms: u64, progress: bool) {
+    /// Returns true when the host must start its registration retry timer.
+    pub fn update(&mut self, snapshot: &ShellUiSnapshot, now_ms: u64, progress: bool) -> bool {
+        let was_added = self.added;
         let new_mono = chosen(&snapshot.tray_icon_mode);
         let (new_state, label) = tray_receive_status(snapshot);
         let mut state_changed = new_state != self.state || new_mono != self.monochrome;
@@ -599,7 +608,7 @@ impl TrayIconHost {
                 TrayReceiveState::Receiving | TrayReceiveState::Sending
             );
         if !tray_refresh_due(state_changed, progress, now_ms, self.last_text_ms) {
-            return;
+            return false;
         }
         let mut flags = 0u32;
         if state_changed {
@@ -628,6 +637,7 @@ impl TrayIconHost {
         if !self.added {
             self.add_icon(&self.last_tip.clone());
         }
+        registration_lost(was_added, self.added)
     }
 
     pub fn refresh_theme(&mut self) {
@@ -691,6 +701,14 @@ pub enum TrayClick {
 #[cfg(test)]
 mod transfer_icon_tests {
     use super::*;
+
+    #[test]
+    fn retry_starts_only_when_an_update_loses_the_icon() {
+        assert!(registration_lost(true, false));
+        assert!(!registration_lost(false, false));
+        assert!(!registration_lost(true, true));
+        assert!(!registration_lost(false, true));
+    }
 
     #[test]
     fn tray_hover_reports_running_radio_as_ready() {

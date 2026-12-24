@@ -105,6 +105,15 @@ pub fn localized_names(language: &str) -> &'static [&'static str; 7] {
             "Зображення",
             "Інше",
         ],
+        "th" => &[
+            "โปรแกรม",
+            "ไฟล์บีบอัด",
+            "เอกสาร",
+            "เพลง",
+            "วิดีโอ",
+            "รูปภาพ",
+            "อื่น ๆ",
+        ],
         _ => &[
             "Programs",
             "Compressed",
@@ -487,6 +496,7 @@ mod tests {
         assert_eq!(localized_category_name("Others", "es"), "Otros");
         assert_eq!(localized_category_name("Programs", "ru"), "Программы");
         assert_eq!(localized_category_name("Pictures", "uk"), "Зображення");
+        assert_eq!(localized_category_name("Pictures", "th"), "รูปภาพ");
     }
 
     #[test]

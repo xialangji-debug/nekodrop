@@ -216,6 +216,7 @@ impl Supervisor {
         s.rt.joined = None;
         s.rt.scan.clear();
         s.rt.scan_at = None;
+        s.rt.scan_backoff_at = None;
         if s.rt.hold {
             s.state = RadioState::Error
         } else {

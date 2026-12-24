@@ -76,6 +76,7 @@ pub const KNOWN_SETTINGS_KEYS: &[&str] = &[
     "QuickShareOn",
     "HuaweiShareOn",
     "XiaomiShareOn",
+    "XiaomiMode",
     "RelayOn",
     "RelayRules",
     "PluginsOff",
@@ -175,6 +176,7 @@ pub struct Settings {
     pub quick_share_on: bool,
     pub huawei_share_on: bool,
     pub xiaomi_share_on: bool,
+    pub xiaomi_mode: String,
     pub relay_on: bool,
     pub relay_rules: Vec<RelayRuleData>,
     /// Installed third-party plugins the user turned off in the plugin store.
@@ -252,6 +254,7 @@ impl Default for Settings {
             quick_share_on: false,
             huawei_share_on: false,
             xiaomi_share_on: false,
+            xiaomi_mode: "account".to_string(),
             relay_on: false,
             relay_rules: Vec::new(),
             plugins_off: Vec::new(),

@@ -16,6 +16,24 @@ use std::{
 };
 use uuid::Uuid;
 
+fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) -> bool {
+    let trusted = protocol == "xiaomi-lyra" && msg["trusted"] == true;
+    // Public Xiaomi transfers are unauthenticated by design. Enabling
+    // Everyone mode never bypasses this gate: they are stored automatically
+    // only when the user also selected AutoAcceptMode == "everyone".
+    let public_xiaomi = protocol == "xiaomi-lyra" && msg["public"] == true;
+    let waits = msg["waits"] != false;
+    if protocol == "localsend" || public_xiaomi {
+        mode == "everyone"
+    } else {
+        (protocol == "airdrop" || trusted)
+            && (!waits
+                || mode == "everyone"
+                || (mode == "contacts" && (msg["contact"] == true || trusted))
+                || remembered)
+    }
+}
+
 // One meter per transfer; use monotonic time and the original WPF smoothing.
 #[derive(Default)]
 struct Meter {
@@ -826,19 +844,9 @@ impl Transfers {
                         eprintln!("saving recent senders: {e}");
                     }
                 }
-                let trusted = protocol == "xiaomi-lyra" && msg["trusted"] == true;
                 let remembered = protocol == "airdrop" && s.always_accept.contains(&key);
                 let waits = msg["waits"] != false;
-                let auto = if protocol == "localsend" {
-                    s.auto_accept_mode == "everyone"
-                } else {
-                    (protocol == "airdrop" || trusted)
-                        && (!waits
-                            || s.auto_accept_mode == "everyone"
-                            || (s.auto_accept_mode == "contacts"
-                                && (msg["contact"] == true || trusted))
-                            || remembered)
-                };
+                let auto = auto_accept_offer(protocol, msg, &s.auto_accept_mode, remembered);
                 if waits && auto {
                     core.protocol(
                         "transfer.answer",
@@ -1470,6 +1478,34 @@ impl Transfers {
 #[cfg(test)]
 mod transfer_parity {
     use super::*;
+
+    #[test]
+    fn public_xiaomi_only_auto_accepts_in_everyone_mode() {
+        let public = json!({"public": true, "trusted": false, "waits": true});
+        assert!(auto_accept_offer("xiaomi-lyra", &public, "everyone", false));
+        assert!(!auto_accept_offer(
+            "xiaomi-lyra",
+            &public,
+            "contacts",
+            false
+        ));
+        assert!(!auto_accept_offer("xiaomi-lyra", &public, "off", false));
+
+        let trusted = json!({"trusted": true, "waits": true});
+        assert!(auto_accept_offer(
+            "xiaomi-lyra",
+            &trusted,
+            "contacts",
+            false
+        ));
+        assert!(!auto_accept_offer("xiaomi-lyra", &trusted, "off", false));
+
+        let local = json!({"waits": true});
+        assert!(auto_accept_offer("localsend", &local, "everyone", false));
+        assert!(!auto_accept_offer("localsend", &local, "contacts", false));
+        assert!(auto_accept_offer("airdrop", &local, "contacts", true));
+    }
+
     #[test]
     fn mixed_batch_keeps_one_copy_path_per_item_after_sorting() {
         let mut item = TransferRecord::default();

@@ -66,9 +66,13 @@ impl Ui {
         };
         // Long translations (e.g. English/French mx.onHint) need more lines
         // than the Chinese original; grow the card and shift what follows.
+        let desc = thai::wrap(cx, desc, 432., 12.);
         let desc_h = forms::height(cx,&desc,432.);
-        let shift = desc_h - 68.;
+        let shift = desc_h - 68. + 40.;
         let h = (if code.is_some() { 446. } else { 188. }) + shift;
+        let mode = self.prefs.xiaomi_mode.unwrap_or(
+            if self.state.xiaomi_mode == "everyone" { "everyone" } else { "account" },
+        );
         list = list
             .child(panel(16., y, 520., h, 8., CARD))
             .child(strong(txt(32., y + 22., 432., title, 13., INK)))
@@ -80,6 +84,24 @@ impl Ui {
                     .text_color(rgb(SUB))
                     .child(desc),
             )
+            .child(click(
+                button(31., y + 44. + desc_h, 130., 28., L::t("mx.mode.account"), mode == "account"),
+                8710,
+                cx,
+                |ui, _, cx| {
+                    ui.prefs.xiaomi_mode = Some("account");
+                    cx.notify();
+                },
+            ))
+            .child(click(
+                button(169., y + 44. + desc_h, 150., 28., L::t("mx.mode.everyone"), mode == "everyone"),
+                8711,
+                cx,
+                |ui, _, cx| {
+                    ui.prefs.xiaomi_mode = Some("everyone");
+                    cx.notify();
+                },
+            ))
             .child(at(31., y + 108. + shift, 490., 1.).bg(rgb(EDGE)))
             .child(
                 at(31., y + 114. + shift, 490., 26.)

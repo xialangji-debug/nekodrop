@@ -227,6 +227,7 @@ impl SupervisorInner {
     pub(super) fn after_scan(&mut self, now: Instant, wired: bool) {
         self.scanning = false;
         self.rt.scan_at = Some(now);
+        self.rt.scan_backoff_at = Some(now);
         self.rt.scan = std::mem::take(&mut self.rt.rows);
         self.rt
             .failed

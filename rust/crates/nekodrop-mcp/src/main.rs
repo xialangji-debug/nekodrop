@@ -242,6 +242,9 @@ fn workflow(name: &str) -> Result<&'static str, &'static str> {
 fn diagnose(mut snap: Value) -> Value {
     let r = &snap["radio"];
     let mut findings = Vec::new();
+    if nekodrop_mcp::report::bluetooth_failed_start(&snap) {
+        findings.push("Windows reports a USB Bluetooth controller failed to start (Code 10). Check the affected Bluetooth device separately from Wi-Fi.")
+    }
     if snap["service_connected"] == false {
         findings.push("Service offline: check NekoDropService before radio tests.")
     }

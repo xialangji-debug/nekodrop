@@ -60,7 +60,22 @@ pub struct AirdropOptions {
     pub identity_dir: Option<PathBuf>,
 }
 
+/// Stable reason for a protected profile that cannot start AirDrop yet.
+pub const TPM_IDENTITY_INCOMPLETE: &str = "tpm_identity_incomplete";
+
 impl AirdropOptions {
+    /// Do not spawn a worker that must fail, or fall back to a legacy identity.
+    /// The supervisor rechecks on settings changes and its normal retry timer.
+    pub(crate) fn check_identity(&self) -> Result<(), &'static str> {
+        let Some(dir) = self.identity_dir.as_deref().filter(|_| self.apple_id_on) else {
+            return Ok(());
+        };
+        if dir.parent().is_some_and(crate::identity::is_tpm_profile) && !has_apple_identity(dir) {
+            return Err(TPM_IDENTITY_INCOMPLETE);
+        }
+        Ok(())
+    }
+
     /// Captures options from [`Settings`], ensuring a 12-hex-char `service_id`.
     pub fn from_settings(
         settings: &mut Settings,
@@ -109,8 +124,8 @@ pub fn ensure_service_id(service_id: &mut String) -> bool {
     }
 }
 
-/// True when `identity_dir` holds all three required Apple ID identity files
-/// (`certificate.der`, `key.pk8.der`, `validation_record.cms`).
+/// Require a certificate, a validation record and either a software key or a
+/// TPM key reference. Protected profiles must not contain empty placeholders.
 pub fn has_apple_identity(identity_dir: &Path) -> bool {
     let protected = identity_dir
         .parent()
@@ -120,9 +135,14 @@ pub fn has_apple_identity(identity_dir: &Path) -> bool {
     } else {
         "key.pk8.der"
     };
-    identity_dir.join("certificate.der").is_file()
-        && identity_dir.join(key).is_file()
-        && identity_dir.join("validation_record.cms").is_file()
+    ["certificate.der", key, "validation_record.cms"]
+        .iter()
+        .all(|name| {
+            identity_dir
+                .join(name)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && (!protected || m.len() > 0))
+        })
 }
 
 /// Returns `true` when `binary` is the unified multi-call `nekodrop-engine` executable.
@@ -742,6 +762,37 @@ mod tests {
             protected.to_string_lossy().into_owned()
         )));
         assert!(env.contains(&("NEKODROP_RECEIVE".into(), "contacts".into())));
+    }
+
+    #[test]
+    fn incomplete_tpm_identity_blocks_start_until_provisioned_or_explicitly_disabled() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = crate::identity::apple_identity_dir(root.path());
+        let mut settings = Settings {
+            apple_id_on: true,
+            receive: "contacts".into(),
+            ..Default::default()
+        };
+        let mut opts = AirdropOptions::from_settings(&mut settings, false, Some(legacy));
+        assert_eq!(opts.check_identity(), Ok(())); // No protected profile.
+        let profile = root.path().join(crate::identity::APPLE_TPM_PROFILE);
+        fs::create_dir(&profile).unwrap(); // TPM opted in before first sign-in.
+        let dir = crate::identity::apple_identity_dir(root.path());
+        opts.identity_dir = Some(dir.clone());
+        assert_eq!(opts.check_identity(), Err(TPM_IDENTITY_INCOMPLETE));
+        opts.apple_id_on = false;
+        assert_eq!(opts.check_identity(), Ok(()));
+        opts.apple_id_on = true;
+        fs::create_dir(&dir).unwrap();
+        for name in ["certificate.der", crate::identity::APPLE_TPM_KEY] {
+            fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        let record = dir.join("validation_record.cms");
+        fs::write(&record, b"").unwrap();
+        assert_eq!(opts.check_identity(), Err(TPM_IDENTITY_INCOMPLETE));
+        fs::write(record, b"fixture").unwrap();
+        assert_eq!(opts.check_identity(), Ok(()));
+        assert_eq!(opts.receive, "contacts");
     }
 
     #[test]

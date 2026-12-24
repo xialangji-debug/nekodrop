@@ -308,11 +308,13 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
         },
         ChipKind::Mt7902 => ChipTraits {
             stop: RadioStop::Quit,
+            slow_scan: true,
             single_stream: true,
             ..Default::default()
         },
         ChipKind::Mt7925 => ChipTraits {
             stop: RadioStop::Quit,
+            slow_scan: true,
             panel_hints: true,
             restore_driver_on_failed_start: true,
             passive_channel_fallback: false,
@@ -328,6 +330,7 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
         },
         ChipKind::Mt7927 => ChipTraits {
             stop: RadioStop::Quit,
+            slow_scan: true,
             panel_hints: true,
             restore_driver_on_failed_start: true,
             passive_channel_fallback: false,
@@ -847,6 +850,7 @@ mod tests {
                 ChipKind::Mt7902,
                 ChipTraits {
                     stop: RadioStop::Quit,
+                    slow_scan: true,
                     single_stream: true,
                     ..Default::default()
                 },
@@ -855,6 +859,7 @@ mod tests {
                 ChipKind::Mt7925,
                 ChipTraits {
                     stop: RadioStop::Quit,
+                    slow_scan: true,
                     panel_hints: true,
                     restore_driver_on_failed_start: true,
                     passive_channel_fallback: false,
@@ -876,6 +881,7 @@ mod tests {
                 ChipKind::Mt7927,
                 ChipTraits {
                     stop: RadioStop::Quit,
+                    slow_scan: true,
                     panel_hints: true,
                     restore_driver_on_failed_start: true,
                     passive_channel_fallback: false,

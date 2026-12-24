@@ -15,9 +15,12 @@ namespace NekoDrop;
 public sealed partial class App
 {
     internal static bool ShouldAutoAcceptOffer(string mode, bool localSend, bool untrustedName, bool trusted,
-        bool waits, bool hasRelay, bool isContact, bool remembered)
+        bool waits, bool hasRelay, bool isContact, bool remembered, bool publicXiaomi = false)
     {
         if (localSend) return mode == "everyone";
+        // Public Xiaomi mode has no account/contact identity, so only the
+        // user's explicit "everyone" auto-accept choice accepts it unasked.
+        if (publicXiaomi) return mode == "everyone";
         return (!untrustedName || trusted) &&
                (!waits || hasRelay || mode == "everyone" || mode == "contacts" && (isContact || trusted) || remembered);
     }
@@ -239,6 +242,7 @@ public sealed partial class App
                 // is still self-asserted, but the authenticated channel is strong
                 // enough for the user's global auto-accept choice.
                 var trusted = XiaomiLyraShareEngine.IsRequest(id) && (bool?)o["trusted"] == true;
+                var publicXiaomi = XiaomiLyraShareEngine.IsRequest(id) && (bool?)o["public"] == true;
                 var sender = (string?)o["sender"] ?? L.T("dev.someone");
                 var model = (string?)o["model"] ?? "";
                 var files = o["files"] as JsonArray;
@@ -273,7 +277,8 @@ public sealed partial class App
                     EngineLog($"relay: a rule sends {sender}'s files on to {relayTo.Label}");
                 }
                 var autoAccept = ShouldAutoAcceptOffer(Settings.AutoAcceptMode, LocalSendEngine.IsRequest(id),
-                    untrustedName, trusted, waits, relayTo is not null, isContact, Settings.AlwaysAccept.Contains(key));
+                    untrustedName, trusted, waits, relayTo is not null, isContact, Settings.AlwaysAccept.Contains(key),
+                    publicXiaomi);
                 var peerId = (string?)o["peer"];
                 var r = new Request
                 {

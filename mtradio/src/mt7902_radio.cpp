@@ -650,8 +650,23 @@ void Mt7902::handle_rx(const std::vector<uint8_t> &buf) { /* mt7921_queue_rx_skb
 }
 
 unsigned Mt7902::poll() {
+  unsigned deferred_n = 0;
+  if (!_deferred_rx.empty()) {
+    std::vector<std::vector<uint8_t>> pending;
+    pending.swap(_deferred_rx);
+    for (const auto &buf : pending) {
+      handle_rx(buf);
+      deferred_n++;
+    }
+  }
+  if (_deferred_rx_dropped > _deferred_rx_logged) {
+    const uint64_t delta = _deferred_rx_dropped - _deferred_rx_logged;
+    _deferred_rx_logged = _deferred_rx_dropped;
+    log(std::string(chip_name()) + ": dropped " + std::to_string(delta) +
+        " monitor RX frames during MCU wait (total " + std::to_string(_deferred_rx_dropped) + ")");
+  }
   if (!is_mt7925()) {
-    unsigned n = 0;
+    unsigned n = deferred_n;
     while (n < 64 && rx_take(_rx_data, _rx_scratch)) {
       handle_rx(_rx_scratch);
       n++;
@@ -682,7 +697,7 @@ unsigned Mt7902::poll() {
     }
     flush_rx(_rx_data2);
   }
-  return data_n + mcu_n + data2_n;
+  return deferred_n + data_n + mcu_n + data2_n;
 }
 
 std::string Mt7902::tx_ring_state() {

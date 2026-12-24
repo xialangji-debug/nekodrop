@@ -96,7 +96,7 @@ nekodrop 是在其他开源项目的基础上做的。这里写清楚哪些是**
 
 ### nekodrop 自己写的部分
 
-- `rust/crates/nekodrop-gpui/`、`nekodrop-desktop/`、`nekodrop-win-shell/`、`nekodrop-win-platform/`：原生 Rust + GPUI 桌面客户端（`v3.3.4+` 正式版）、统一侧边栏窗口、Fluent 材质、雷达/列表/访达视图、系统托盘、通知、触控与 9 种语言界面。
+- `rust/crates/nekodrop-gpui/`、`nekodrop-desktop/`、`nekodrop-win-shell/`、`nekodrop-win-platform/`：原生 Rust + GPUI 桌面客户端（`v3.3.4+` 正式版）、统一侧边栏窗口、Fluent 材质、雷达/列表/访达视图、系统托盘、通知、触控与 10 种语言界面。
 - `rust/crates/nekodrop-engine/`、`nekodrop-service/`、`nekodrop-core/`、`nekodrop-transfer/`、`nekodrop-plugin-host/`：统一 Rust 多协议单二进制引擎（AirDrop、OPPO 互传、小米互传、Quick Share、LocalSend）、`NekoDropService` 系统服务（网卡接管、radio 与 `awdld` 监管、DPAPI 加密 Wi-Fi 配置）、AppContainer 插件沙箱宿主与跨生态规则中继。
 - `iwxradio/`、`mtradio/`、`mtkradio/`、`rtw89radio/`、`radiocommon/`：Intel、MediaTek、Realtek 用户态无线电驱动移植与 Windows 特有适配（双 MAC 并发、无锁 4+4 MiB SHM、WPA2 站点、TAP 桥接、UMAC 扫描）。
 - `app/shellext/`：Windows 11 右键菜单（MSIX 稀疏包）。

@@ -20,13 +20,17 @@
 </p>
 
 <p align="center">
-  <a href="#спільнота"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
   <img alt="platform" src="../badges/platform.svg">
   <img alt="speed" src="../badges/speed.svg">
-  <img alt="protocols" src="../badges/protocols.svg">
   <img alt="card" src="../badges/card.svg">
-  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue?logo=gnu&logoColor=white">
-  <a href="#підтримати-проєкт"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-946ce6?logo=githubsponsors&logoColor=white"></a>
+  <br>
+  <img alt="protocols" src="../badges/protocols.svg">
+  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-0d9488?style=flat&labelColor=18181b&logo=gnu&logoColor=white">
+  <br>
+  <a href="#спільнота"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-6366f1?style=flat&labelColor=18181b&logo=qq&logoColor=white"></a>
+  <a href="https://olud.ai/project/zheznanohana-nekodrop.html" target="_blank" rel="noopener noreferrer"><img alt="olud.ai" src="https://olud.ai/badge.php?tool=zheznanohana-nekodrop" height="20"></a>
+  <a href="#підтримати-проєкт"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-6366f1?style=flat&labelColor=18181b&logo=githubsponsors&logoColor=white"></a>
+  <a href="https://ironbee.ai/?utm_source=github&amp;utm_medium=badge&amp;utm_campaign=opensource&amp;utm_content=zheznanohana/nekodrop" target="_blank" rel="noopener noreferrer"><img alt="Sponsored by IronBee" src="https://console.ironbee.ai/badges/sponsored-by-ironbee.svg" height="20"></a>
 </p>
 
 <p align="center">
@@ -67,7 +71,7 @@
 |---|---|---|---|
 | **Apple AirDrop** (нативний AWDL) | iPhone · iPad · Mac | ✅ Нативно | З'являється прямо в системному меню AirDrop; до **74,6 МБ/с**; підтримує **Лише контакти** (вхід через Apple ID або імпорт сертифіката Mac) та iOS / iPadOS 26.x |
 | **OPPO Share** (експерим.) | OPPO · OnePlus · realme | ✅ Нативно | Виявлення через BLE-радар та швидка двостороння передача в одній мережі Wi-Fi, плюс знеособлений BLE-сканер діагностики (вимк. за замовчуванням) |
-| **Xiaomi Share** (HyperOS / MIUI, експерим.) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Вбудовано | Один раз увійдіть в акаунт Xiaomi за QR у NekoDrop. Далі нативний Lyra / mDNS забезпечує передавання ПК ↔ телефон у тій самій LAN без QR для кожної передачі, ADB чи Xiaomi PC Manager. Перевірено на реальному обладнанні: ПК → телефон із Xiaomi 12S Ultra та 17 Pro Max; телефон → ПК із Xiaomi 12S Ultra та 17 Pro Max. Приймання за QR збережено для старих пристроїв |
+| **Xiaomi Share** (HyperOS / MIUI, експерим.) | Xiaomi, Redmi, HyperOS / MIUI | ✅ Вбудовано | Один раз увійдіть в акаунт Xiaomi за QR у NekoDrop або виберіть **Усі (без входу)** у режимі Xiaomi Share. Далі нативний Lyra / mDNS забезпечує передавання ПК ↔ телефон у тій самій LAN без QR для кожної передачі, ADB чи Xiaomi PC Manager. Перевірено на реальному обладнанні: ПК → телефон із Xiaomi 12S Ultra та 17 Pro Max; телефон → ПК із Xiaomi 12S Ultra та 17 Pro Max. Приймання за QR збережено для старих пристроїв |
 | **Google Quick Share** (експерим.) | Pixel · Samsung · інші Android із вбудованим Quick Share | ✅ Нативно | Двостороння передача в одній LAN; звірте код на обох пристроях перед прийомом. Встановіть видимість «Усі»; Wi-Fi Direct і режим контактів поки не підтримуються (вимк. за замовчуванням; повідомляйте моделі в [#128](../../../../issues/128)) |
 | **Huawei Share** (експерим.) | Смартфони та планшети Huawei · HarmonyOS | ✅ Нативно | Двостороння передача в одній LAN; оберіть «Усі» для першої передачі. Базується на реалізації Huawei Share з [anDrop](https://github.com/TakeruF/androp) (GPL-3.0); на Windows із пристроєм Huawei ще не перевірено (вимк. за замовчуванням) |
 | **LocalSend** (v2, експерим.) | Android · iOS · macOS · Windows · Linux | Потрібен LocalSend | Універсальний LAN-варіант із взаємними TLS-сертифікатами, що використовує той самий радар та інтерфейс надсилання, як AirDrop (вимк. за замовчуванням) |

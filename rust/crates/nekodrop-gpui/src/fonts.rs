@@ -63,6 +63,7 @@ impl Catalog {
             "Microsoft JhengHei UI",
             "Yu Gothic UI",
             "Malgun Gothic",
+            "Leelawadee UI",
             "HarmonyOS Sans",
             "MiSans",
             "PingFang SC",
@@ -160,14 +161,28 @@ fn catalog() -> &'static Catalog {
     FONTS.get_or_init(load)
 }
 
-thread_local! { static SELECTED: Cell<usize> = const { Cell::new(0) }; }
+/// No saved choice: the face follows the language.
+const AUTO: usize = usize::MAX;
+thread_local! { static SELECTED: Cell<usize> = const { Cell::new(AUTO) }; }
+
+// GPUI 0.2.2 drops DirectWrite's vertical glyph offsets. The fallback for
+// Thai, Leelawadee UI, needs them to lift a tone mark above a vowel; Tahoma's
+// marks sit within a pixel of their place without.
+fn auto_face(c: &Catalog) -> &str {
+    let thai = super::L::code() == "th";
+    &c.families[c.index("Tahoma").filter(|_| thai).unwrap_or(0)]
+}
 
 pub fn activate(saved: &str) -> bool {
-    let index = catalog().index(saved).unwrap_or(0);
+    let index = catalog().index(saved).unwrap_or(AUTO);
     SELECTED.replace(index) != index
 }
 pub fn ui_face() -> &'static str {
-    &catalog().families[SELECTED.get()]
+    let c = catalog();
+    match c.families.get(SELECTED.get()) {
+        Some(family) => family,
+        None => auto_face(c),
+    }
 }
 pub fn icon_face() -> &'static str {
     let icons = catalog().icons;
@@ -177,7 +192,7 @@ pub fn label(saved: &str) -> String {
     let c = catalog();
     match c.index(saved) {
         Some(i) => c.families[i].clone(),
-        None => format!("{} · {}", super::L::t("lang.auto"), c.families[0]),
+        None => format!("{} · {}", super::L::t("lang.auto"), auto_face(c)),
     }
 }
 pub fn choices() -> Vec<(String, String)> {

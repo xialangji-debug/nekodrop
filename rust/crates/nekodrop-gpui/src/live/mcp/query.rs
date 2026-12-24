@@ -5,7 +5,38 @@ use nekodrop_core::history::TransferRecord;
 
 fn category(text: &str) -> Option<&'static str> {
     let s = bounded(text).to_ascii_lowercase();
-    match subsystem(&s) {
+    classify(&s)
+}
+
+// iwxradio emits these cumulative counters together every five seconds, even
+// when all are zero. Mask only the metric labels, not a whole line: a failed
+// station state or an appended error is still useful diagnostic evidence.
+fn service_category(text: &str) -> Option<&'static str> {
+    fn mask_counter(s: &mut String, before: &str, after: &str) {
+        let Some(start) = s.find(before) else { return };
+        let value = &s[start + before.len()..];
+        let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && value[digits..].starts_with(after) {
+            s.replace_range(start..start + before.len() + digits + after.len(), " ");
+        }
+    }
+
+    let mut s = bounded(text).to_ascii_lowercase();
+    if s.contains("reorder: ") {
+        mask_counter(&mut s, " released (", " by timeout), ");
+    } else if s.contains("tx: ") && s.contains(" submitted, ") {
+        mask_counter(&mut s, " done, ", " failed; unicast: ");
+    } else if s.contains("aggregate: ") && s.contains("; pauses ") {
+        mask_counter(&mut s, ", errors ", "), gate holds ");
+    } else if s.contains("frames to the ap ") && s.contains("; tap writes ") {
+        mask_counter(&mut s, ", failed ", ", write avg ");
+        s = s.replacen("(txba firmware, bas ", "(txba fw, bas ", 1);
+    }
+    classify(&s)
+}
+
+fn classify(s: &str) -> Option<&'static str> {
+    match subsystem(s) {
         Some("tls_handshake_fail") => return Some("certificate"),
         Some("awdl_tx_stall" | "radio_rx_stall") => return Some("radio"),
         Some("mdns_host_unreachable") => return Some("connection"),
@@ -258,6 +289,7 @@ impl Access {
                 category(data["reason"].as_str().unwrap_or_default()).or(Some("failure"))
             }
             "protocol.event" => None,
+            "service.log" => service_category(data["line"].as_str().unwrap_or_default()),
             _ => category(data["line"].as_str().unwrap_or_default()),
         };
         if let Some(code) = code {
@@ -454,6 +486,36 @@ fn subsystem_signals() {
         None
     );
 }
+#[test]
+fn intel_radio_snapshots_are_not_new_service_failures() {
+    let mut a = Access::default();
+    let lines = [
+        "reorder: 32 in order, 4 held, 4 released (0 by timeout), 0 old dropped, 3 release notifications",
+        "tx: 125 submitted, 122 done, 3 failed; unicast: 2 resent, 1 given up, 0 waiting",
+        "aggregate: idle; queue 0, waiting 0; 0 frames, 0 Block Acks; pauses 0 (forced 0, errors 0), gate holds 0; schedule none",
+        "wifi: connected, 8 packets in, 9 out; frames to the AP 9 submitted, 9 acknowledged, 0 not (txBA firmware, BAs 0, txRate 0x0); from the AP 8 data frames, 0 TAP; TAP writes 8, queue max 2, drops 0, failed 0, write avg 4 us, max 8 us",
+    ];
+    for _ in 0..2 {
+        for line in lines {
+            a.observe(&json!({"event":"service.log","data":{"line":format!("radio: [+5.00] {line}")}}));
+        }
+    }
+    assert!(a.logs.is_empty());
+    for (line, expected) in [
+        (format!("{}; pipe timeout", lines[0]), "timeout"),
+        (format!("{}; reset failed", lines[1]), "failure"),
+        (format!("{}; firmware stall", lines[2]), "radio"),
+        (lines[3].replace("connected", "failed"), "failure"),
+        ("radio: start failed: device unavailable".into(), "failure"),
+    ] {
+        a.observe(&json!({"event":"service.log","data":{"line":line}}));
+        assert_eq!(a.logs.back().unwrap().key.category, expected);
+    }
+    assert_eq!(a.logs.len(), 5);
+    assert_eq!(a.logs[0].key.signal, Some("pipe_timeout"));
+    assert_eq!(category(lines[0]), Some("timeout"));
+}
+
 #[test]
 fn filters_and_privacy() {
     let mut a = Access::default();

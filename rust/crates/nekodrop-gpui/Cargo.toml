@@ -16,6 +16,7 @@ nekodrop-win-shell.workspace = true
 nekodrop-win-platform.workspace = true
 nekodrop-media.workspace = true
 serde_json.workspace = true
+unicode-segmentation = "1.14"
 sha2.workspace = true
 uuid.workspace = true
 tokio.workspace = true

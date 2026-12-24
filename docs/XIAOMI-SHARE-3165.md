@@ -22,19 +22,19 @@ The installer does not install Xiaomi's official Windows companion application. 
 - Windows has a working Intel AC 3165 driver and is connected to the local network.
 - The Xiaomi / Redmi phone and PC are on the same Wi-Fi / LAN and can reach each other. Guest-network client isolation, VLAN isolation, VPN routing, or firewall policies can block discovery or transfers.
 - Xiaomi Share / 小米互传 is enabled on the phone.
-- Sign in to your Xiaomi account once in NekoDrop when prompted. The newer Lyra path uses this account to authenticate the PC and publish its receive capability.
+- Choose Same-account mode (sign in to your Xiaomi account once in NekoDrop when prompted) or Everyone mode (no sign-in). In Everyone mode, also allow Everyone/visible devices in the phone's Xiaomi Share so PC-to-phone sending can find the PC.
 
 The Xiaomi Lyra LAN path uses the normal Wi-Fi network; Bluetooth is not required for its discovery or transfer.
 
 ## First use
 
 1. Install NekoDrop using the AC 3165 LAN-share-only installer.
-2. Enable Xiaomi Share in Settings, open Accounts and scan the Xiaomi account QR code with your Xiaomi phone and complete sign-in. This is a one-time account authorization, not a per-transfer pairing QR code.
-3. Open NekoDrop Settings → **Accounts** and confirm the Xiaomi account is signed in.
+2. Enable Xiaomi Share in Settings. For Same-account mode, open Accounts and scan the Xiaomi account QR code with your Xiaomi phone and complete sign-in. This is a one-time account authorization, not a per-transfer pairing QR code. Everyone mode needs no account.
+3. In Same-account mode, open NekoDrop Settings → **Accounts** and confirm the Xiaomi account is signed in.
 4. Open Settings → **Sharing & relay** and confirm **Xiaomi HyperOS Share** is enabled.
 5. On the Redmi phone, enable **小米互传 / Xiaomi Share** and keep the phone unlocked.
 6. Keep both devices on the same local network. NekoDrop should discover the phone through Xiaomi Lyra mDNS.
-7. For **phone → PC**, open a file in the phone's File Manager, long-press it, choose Share / Send, and select the PC entry (HyperOS may label it **我的笔记本**).
+7. For **phone → PC**, open a file in the phone's File Manager, long-press it, choose Share / Send, and select the PC entry (Same-account mode may label it **我的笔记本**; Everyone mode shows the configured computer name).
 8. For **PC → phone**, use NekoDrop's **Send to Xiaomi phone** action and select the discovered phone.
 
 If the Lyra identity / receiver path is unavailable on a particular phone build, the older Xiaomi Share QR receiver remains as a receive-only compatibility fallback.
@@ -52,9 +52,9 @@ Both devices must be able to exchange local-network multicast and unicast traffi
 
 - [ ] NekoDrop starts without starting the AirDrop radio engine.
 - [ ] Windows WLAN stays connected to the original Wi-Fi network.
-- [ ] Xiaomi account sign-in completes and is retained after restarting NekoDrop.
+- [ ] In Same-account mode, Xiaomi account sign-in completes and is retained after restarting NekoDrop.
 - [ ] The Redmi phone is discovered in NekoDrop's nearby-device list.
-- [ ] The phone's native Xiaomi Share sheet lists the PC (possibly as **我的笔记本**).
+- [ ] The phone's native Xiaomi Share sheet lists the PC (Same-account mode may label it **我的笔记本**; Everyone mode shows the configured computer name).
 - [ ] Phone → PC transfer completes and the received file opens correctly.
 - [ ] PC → phone transfer completes and the received file opens correctly.
 - [ ] Large-file transfer remains stable; compare SHA-256 hashes on both ends.

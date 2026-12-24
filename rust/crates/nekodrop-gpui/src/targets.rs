@@ -90,7 +90,7 @@ impl Ui {
             mta_on: on(5),
             ..Default::default()
         };
-        let hint=L::t("set.defaultDevicesHint");
+        let hint=thai::wrap(cx,L::t("set.defaultDevicesHint"),488.,12.);
         let detail=forms::height(cx,&hint,488.);
         let pick_y=44.+detail;
         let mut row=pick_y+44.;
@@ -98,7 +98,7 @@ impl Ui {
             .child(strong(txt(15.,23.,380.,L::t("set.defaultDevices"),13.,INK)))
             .child(forms::note(15.,35.,488.,detail,hint));
         if list.is_empty(){
-            let text=L::t("def.empty");
+            let text=thai::wrap(cx,L::t("def.empty"),488.,12.);
             let h=forms::height(cx,&text,488.);
             content=content.child(forms::note(15.,row,488.,h,text));
             row+=h+4.;

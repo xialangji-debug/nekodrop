@@ -11,6 +11,7 @@ mod about;
 mod identity;
 mod general;
 mod forms;
+mod thai;
 mod targets;
 mod linked;
 mod hardware;

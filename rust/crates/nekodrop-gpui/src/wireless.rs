@@ -12,7 +12,10 @@ fn char_w(c: char, size: f32) -> f32 {
     if (c as u32) >= 0x2E80 { size } else { 0.55 * size }
 }
 // Greedy wrap so longer translated sentences are not cut off by txt()'s ellipsis.
-fn wrap(text: &str, width: f32, size: f32) -> Vec<String> {
+fn wrap(cx: &App, text: &str, width: f32, size: f32) -> Vec<String> {
+    if thai::has_thai(text) {
+        return thai::wrap(cx, text.to_owned(), width, size).split('\n').map(str::to_owned).collect();
+    }
     let mut out: Vec<String> = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
@@ -51,7 +54,7 @@ fn wrap(text: &str, width: f32, size: f32) -> Vec<String> {
     let lines: Vec<String> = out.into_iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() { vec![String::new()] } else { lines }
 }
-fn para(x: f32, y: f32, w: f32, text: &str, size: f32, color: u32) -> Div {
+fn para(x: f32, y: f32, w: f32, lines: Vec<String>, size: f32, color: u32) -> Div {
     div()
         .absolute()
         .left(px(x))
@@ -59,7 +62,7 @@ fn para(x: f32, y: f32, w: f32, text: &str, size: f32, color: u32) -> Div {
         .w(px(w))
         .flex()
         .flex_col()
-        .children(wrap(text, w, size).into_iter().map(|l| label(l, size, color)))
+        .children(lines.into_iter().map(|l| label(l, size, color)))
 }
 // The sign-in page the reference opens when the service reports none of its own
 // (ui/src/views/WifiView.ts openPortal, app/client/WifiWindow.xaml.cs PortalUrl).
@@ -271,10 +274,10 @@ impl Ui {
         }
         if !retained && (wifi["mode"] != "concurrent" || cannot) {
             let note = if cannot { L::t("wifi.cardNoConcurrent") } else { L::t("wifi.needConcurrent") };
-            let lines = wrap(&note, 360., 12.);
+            let lines = wrap(cx, &note, 360., 12.);
             let h = lines.len() as f32 * 17.;
             let y = if cannot { (150. - h / 2.).max(70.) } else { 186. - 10. - h };
-            d = d.child(para(96., y, 360., &note, 12., SUB));
+            d = d.child(para(96., y, 360., lines, 12., SUB));
             if !cannot {
                 d = d.child(click(
                     button(116., 186., 320., 32., L::t("wifi.switchMode"), true),
@@ -327,7 +330,7 @@ impl Ui {
         }
         let actions = py;
         py += 19.;
-        let failed_lines = wrap(&L::t("wifi.portal.openFailed"), 490., 11.);
+        let failed_lines = wrap(cx, &L::t("wifi.portal.openFailed"), 490., 11.);
         if self.wlan.portal_failed {
             py += failed_lines.len() as f32 * 16.;
         }
@@ -434,7 +437,7 @@ impl Ui {
                     31.,
                     actions + 19.,
                     490.,
-                    &L::t("wifi.portal.openFailed"),
+                    failed_lines,
                     11.,
                     RED,
                 ));
@@ -488,9 +491,9 @@ fn localize_wifi_error(raw: &str) -> String {
             localize_wifi_error(&self.wlan.error)
         };
         if !err.is_empty() {
-            let err_lines = wrap(&err, 520., 12.);
+            let err_lines = wrap(cx, &err, 520., 12.);
             let h = err_lines.len() as f32 * 17.;
-            d = d.child(para(16., top - 32., 520., &err, 12., RED));
+            d = d.child(para(16., top - 32., 520., err_lines, 12., RED));
             top += h + 6.;
         }
         d = d

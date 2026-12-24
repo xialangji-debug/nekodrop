@@ -30,6 +30,9 @@ fn header_status(
         if let Some(status) = radio_notice(&s.wifi, s.version) {
             return status;
         }
+        if s.airdrop_issue.is_some() && s.wifi["lanOnly"] != true {
+            return ("pill.airPaused", RED);
+        }
     }
     if demo || s.online {
         ("pill.ready", TEAL)
@@ -49,6 +52,8 @@ fn radio_detail(detail: String) -> String {
             "低地址内存碎片过多，无法分配 DMA 缓冲区。请重启 Windows 后重试。".to_owned(),
         ("DMA memory is fragmented. Restart Windows and try again.", "zh-Hant") =>
             "低位址記憶體碎片過多，無法分配 DMA 緩衝區。請重新啟動 Windows 後再試。".to_owned(),
+        ("DMA memory is fragmented. Restart Windows and try again.", "th") =>
+            "หน่วยความจำ DMA กระจัดกระจาย ให้รีสตาร์ต Windows แล้วลองอีกครั้ง".to_owned(),
         _ => detail,
     }
 }
@@ -72,6 +77,12 @@ fn concurrent_fault_wins_over_other_online_protocols_until_recovered() {
     s.wifi["stationRejoining"] = serde_json::json!(true);
     assert_eq!(header_status(&s, false, false, true), ("mode.rtw8922.rejoining", SUB));
     s.wifi["stationRejoining"] = serde_json::json!(false);
+    s.airdrop_issue = Some("aid.airCertificate");
+    assert_eq!(header_status(&s, false, false, true), ("pill.airPaused", RED));
+    s.wifi["radio"] = serde_json::json!("error");
+    assert_eq!(header_status(&s, false, false, true), ("status.error", RED));
+    s.airdrop_issue = None;
+    s.wifi["radio"] = serde_json::json!("on");
     assert_eq!(header_status(&s, false, false, true), ("pill.ready", TEAL));
     s.wifi = serde_json::json!({"radio":"service_stopped"});
     assert_eq!(header_status(&s, false, false, true).0, "status.noService");
@@ -643,7 +654,13 @@ impl Ui {
     fn stage(&mut self, width: f32, h: f32, win: &Window, cx: &mut Context<Self>) -> Div {
         let mut d = div().relative().w(px(width)).h(px(h));
         let empty = self.state.devices.is_empty();
-        let hint = if self.page == Main { self.main_hint() } else { None };
+        let hint = if self.page == Main {
+            self.main_hint()
+        } else if empty {
+            self.airdrop_hint()
+        } else {
+            None
+        };
         let (x, y) = (width * 0.5, hub_y(h));
         let r = orbit(width, h);
 
@@ -794,6 +811,9 @@ impl Ui {
                 && self.options.iter().take(6).all(|on| !*on)
                 && self.options.get(preferences::MTA_V1_OPTION) != Some(&true))
     }
+    fn airdrop_hint(&self) -> Option<(String, String, u32)> {
+        self.state.airdrop_issue.map(|issue| (L::t("pill.airPaused"), L::t(issue), RED))
+    }
     /// Main-window status hint derived purely from what the snapshot already
     /// carries. Mirrors App.Events.cs (state -> air), RadarView.xaml.cs
     /// Hint/ShowBlocked, and the receiving / done hub states.
@@ -843,6 +863,9 @@ impl Ui {
                 _ => String::new(),
             };
             return Some((L::t(key), detail, color));
+        }
+        if let Some(hint) = self.airdrop_hint() {
+            return Some(hint);
         }
         if self.state.version == 0 {
             return Some((L::t("status.starting"), String::new(), INK));

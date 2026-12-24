@@ -41,6 +41,7 @@ fn adjust_break(line: &str, boundary: usize) -> usize {
 }
 
 pub fn wrap_hint(cx: &App, text: String, width: f32) -> String {
+    if thai::has_thai(&text) { return thai::wrap(cx, text, width, 12.); }
     if !text.contains(|c| CLOSING.contains(c)) { return text; }
     let mut wrapper = cx.text_system().line_wrapper(font(ui_face()), px(12.));
     let mut out = String::with_capacity(text.len());

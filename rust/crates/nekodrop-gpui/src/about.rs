@@ -230,6 +230,7 @@ impl Ui {
         } else {
             self.state.update_status.clone()
         };
+        let status = thai::wrap(cx, status, 280., 12.);
         let detail = forms::height(cx, &status, 280.);
         let h = 112. + detail;
         let title = L::t(if release.is_some() || self.state.download.is_some() {
@@ -393,6 +394,7 @@ impl Ui {
                     None
                 };
                 let width = x - 74. - copy.as_ref().map_or(0., |(w, _, _)| w + 6.);
+                let desc = thai::wrap(cx, desc, width, 12.);
                 let detail = forms::height(cx, &desc, width);
                 let h = 44. + detail;
                 let y = h / 2. - 16.;

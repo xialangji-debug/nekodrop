@@ -12,6 +12,7 @@
     "stationOn24GHz": false,
     "highThroughput": true,
     "dataPlaneAccel": true,
+    "slowScan": true,
     "panelHints": true,
     "restoreDriverOnFailedStart": true,
     "passiveChannelFallback": false,

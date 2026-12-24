@@ -18,7 +18,7 @@ Built-in modules come with the installer, so there's nothing extra to download.
 | Module | What it does | After adding it |
 |---|---|---|
 | OPPO Share | Share with OPPO, OnePlus and realme phones | Turn on **Enable OPPO Share** in Settings → Sharing & relay |
-| Xiaomi Share | Share with Xiaomi and Redmi phones | Turn on its switch, and sign in to your Xiaomi account in Settings → Accounts |
+| Xiaomi Share | Share with Xiaomi and Redmi phones | Turn on its switch; sign in under Settings → Accounts for Same-account mode, or use Everyone mode without sign-in |
 | Quick Share | Share with Android phones that have Quick Share | Turn on its switch |
 | Huawei Share | Share with Huawei and HarmonyOS devices | Turn on its switch |
 | LocalSend | Share with devices running LocalSend | Turn on its switch |

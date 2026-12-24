@@ -349,6 +349,7 @@ impl Ui {
                     }
                     "checkbox" | "switch" => {
                         let on = r["checked"] == true;
+                        let hint = thai::wrap(cx, hint.clone(), 438., 12.);
                         let h = forms::height(cx, &hint, 438.)
                             + if hint.is_empty() { 52. } else { 43. };
                         let mark = if kind == "switch" {

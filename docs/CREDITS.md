@@ -96,7 +96,7 @@ nekodrop is built on other open-source projects. This section says exactly what 
 
 ### Written for nekodrop
 
-- `rust/crates/nekodrop-gpui/`, `nekodrop-desktop/`, `nekodrop-win-shell/`, `nekodrop-win-platform/`: native Rust + GPUI desktop client (Stable since `v3.3.4`), unified sidebar window, Fluent materials, radar/list/Finder views, system tray, rich notifications, touch gestures, and 9-language UI.
+- `rust/crates/nekodrop-gpui/`, `nekodrop-desktop/`, `nekodrop-win-shell/`, `nekodrop-win-platform/`: native Rust + GPUI desktop client (Stable since `v3.3.4`), unified sidebar window, Fluent materials, radar/list/Finder views, system tray, rich notifications, touch gestures, and 10-language UI.
 - `rust/crates/nekodrop-engine/`, `nekodrop-service/`, `nekodrop-core/`, `nekodrop-transfer/`, `nekodrop-plugin-host/`: unified single-binary Rust multi-protocol engine (AirDrop, OPPO Share, Xiaomi Share, Quick Share, LocalSend), `NekoDropService` (adapter custody, radio & `awdld` supervision, DPAPI-encrypted Wi-Fi profiles), AppContainer plugin host, and cross-ecosystem rule-based relay.
 - `iwxradio/`, `mtradio/`, `mtkradio/`, `rtw89radio/`, `radiocommon/`: Intel, MediaTek, and Realtek user-mode radio ports and Windows-specific work (dual-MAC Concurrent mode, lock-free 4+4 MiB SHM, WPA2 station, TAP bridge, UMAC scan).
 - `app/shellext/`: Windows 11 Explorer context-menu handler (MSIX sparse package).

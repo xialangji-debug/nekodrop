@@ -104,6 +104,7 @@ const LANGUAGES: readonly (readonly [string, string])[] = [
   ['ja', '日本語'],
   ['ru', 'Русский'],
   ['uk', 'Українська'],
+  ['th', 'ไทย'],
 ];
 
 const STORE_CATEGORIES = ['all', 'ui', 'protocol', 'account', 'integration', 'tool'] as const;
@@ -1401,7 +1402,12 @@ export class SettingsView {
 
     if (this.has('xiaomi')) {
       const signedIn = !!this.bundle.xiaomiAccount?.signedIn;
-      const hint = this.xiaomiSendHint ?? { text: t(signedIn ? 'mx.lyra.ready' : 'mx.lyra.loginHint'), tone: signedIn ? '' : 'warn' };
+      const xiaomiEveryone = (d.xiaomiMode || 'account') === 'everyone';
+      const hint = this.xiaomiSendHint ?? (
+        xiaomiEveryone
+          ? { text: '', tone: '' }
+          : { text: t(signedIn ? 'mx.lyra.ready' : 'mx.lyra.loginHint'), tone: signedIn ? '' : 'warn' }
+      );
       const hintEl = h('div.nd-sub12.nd-wrap', { style: 'margin-top:7px' }, hint.text);
       if (hint.tone === 'warn') hintEl.classList.add('nd-set-warn');
       if (hint.tone === 'error') hintEl.classList.add('nd-set-error');
@@ -1424,7 +1430,34 @@ export class SettingsView {
         },
         h('div.nd-sub12.nd-wrap.nd-set-warn', { style: 'margin-top:6px' }, t('mx.deviceName')),
       );
-      c.append(h('div.nd-set-buttons', null, account, qr, send), hintEl);
+      const description = c.querySelector<HTMLElement>('.nd-set-text > .nd-sub12');
+      const updateModeHint = (mode: string) => {
+        const everyone = mode === 'everyone';
+        if (description) description.textContent = t(everyone ? 'mx.mode.everyoneHint' : 'mx.onHint');
+        if (!this.xiaomiSendHint) {
+          hintEl.textContent = everyone ? '' : t(signedIn ? 'mx.lyra.ready' : 'mx.lyra.loginHint');
+          hintEl.classList.toggle('nd-set-warn', !everyone && !signedIn);
+          hintEl.classList.remove('nd-set-error');
+        }
+      };
+      updateModeHint(xiaomiEveryone ? 'everyone' : 'account');
+      const modeSelect = select(
+        [
+          ['account', t('mx.mode.account')],
+          ['everyone', t('mx.mode.everyone')],
+        ],
+        d.xiaomiMode || 'account',
+        (v) => {
+          const mode = v === 'everyone' ? 'everyone' : 'account';
+          d.xiaomiMode = mode;
+          updateModeHint(mode);
+        },
+      );
+      c.append(
+        h('div.nd-set-buttons', null, account, qr, send),
+        h('div.nd-row', { style: 'margin-top:8px;align-items:center' }, h('div.nd-sub12', null, t('mx.mode')), modeSelect),
+        hintEl,
+      );
       out.push(c);
     }
 
@@ -1445,7 +1478,10 @@ export class SettingsView {
       return;
     }
     if (!files.length) return;
-    if (!this.bundle.xiaomiAccount?.signedIn) {
+    // The worker switches mode only after Save; gate on the locally saved copy
+    // so an unsaved dropdown cannot bypass the login prompt, and a just-saved
+    // mode is honoured before the next app-state update arrives.
+    if ((this.saved.xiaomiMode || 'account') !== 'everyone' && !this.bundle.xiaomiAccount?.signedIn) {
       void openWindow('xiaomi_login');
       return;
     }
@@ -2569,6 +2605,7 @@ export class SettingsView {
       quickShareOn: s.quickShareOn,
       huaweiShareOn: s.huaweiShareOn,
       xiaomiShareOn: s.xiaomiShareOn,
+      xiaomiMode: s.xiaomiMode || 'account',
       relayOn: s.relayOn,
       mtaRelayKeepLocal: s.mtaRelayKeepLocal,
       hotkey: s.hotkey,

@@ -36,6 +36,7 @@ struct Sim {
     tap_id: Option<Uuid>,
     interface_id: Option<Uuid>,
     driver_problem: u32,
+    no_auto_saved: bool,
     last_launch: Option<RadioLaunch>,
 }
 pub struct MockHardwareBackend {
@@ -152,7 +153,7 @@ impl HardwareBackend for MockHardwareBackend {
             current: m.current.clone(),
             saved: vec![SavedProfile {
                 ssid: "Home".into(),
-                auto_connect: true,
+                auto_connect: !m.no_auto_saved,
                 passphrase: Some("password".into()),
                 ..Default::default()
             }],
@@ -2650,7 +2651,103 @@ fn hold_radio_blocks_ondemand_wake_until_released_or_disconnected() {
     s.tick(t + sec(3));
     assert!(h.state().radio);
 }
+#[cfg_attr(test, test)]
+fn mt7925_skips_auto_scans_without_auto_connect_networks() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt7925);
+    h.state().no_auto_saved = true;
+    boot(&s, &h, t);
+    // Without any auto_connect saved network, MT7925 must never fire periodic 10 s
+    // full-band scans that break AWDL transfers every 40 s.
+    for sec_off in [25, 45, 75, 115, 165, 225] {
+        s.tick(t + sec(sec_off));
+    }
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "unexpected background scan without auto_connect networks: {:?}",
+        h.state().ops
+    );
+    // Explicit UI Wi-Fi scan still sends a foreground "scan".
+    s.dispatch(1, &json!({"do":"wifi-scan"}), t + sec(230));
+    s.tick(t + sec(230));
+    assert!(
+        h.state().ops.iter().any(|o| o == "scan"),
+        "manual wifi-scan should send foreground scan: {:?}",
+        h.state().ops
+    );
+}
+#[cfg_attr(test, test)]
+fn mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt7925);
+    boot(&s, &h, t);
+    // Boot queued an initial background scan because "Home" has auto_connect=true;
+    // MT7925 must use "scan-bg" so the radio can yield to AirDrop.
+    assert!(
+        h.state().ops.iter().any(|o| o == "scan-bg"),
+        "expected scan-bg on MT7925: {:?}",
+        h.state().ops
+    );
+    h.line("event: scan-interrupted air-drop");
+    s.tick(t + sec(1));
+    assert_eq!(s.snapshot()["scanning"], false);
+    h.state().ops.clear();
+
+    // Immediately after an air-drop yield (and while AirDrop traffic keeps last_use
+    // fresh), the watchdog must NOT spam another scan on the next ticks.
+    s.tick(t + sec(2));
+    s.tick(t + sec(25));
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "scan re-fired too soon after scan-interrupted: {:?}",
+        h.state().ops
+    );
+
+    // Keep AirDrop active across the 30 s window via unicast rx stats.
+    h.line("rx: 100 frames, 10 awdl, 5 addressed to us");
+    s.tick(t + sec(35));
+    h.line("rx: 200 frames, 20 awdl, 50 addressed to us");
+    s.tick(t + sec(40));
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "background scan fired during active AirDrop transfer: {:?}",
+        h.state().ops
+    );
+
+    // Once quiet for >10 s and past the 30 s delay, a backed-off "scan-bg" is allowed
+    // and advances slow_scans so the next automatic scan waits 60 s instead of 30 s.
+    s.tick(t + sec(55));
+    assert!(
+        h.state().ops.iter().any(|o| o == "scan-bg"),
+        "expected scan-bg once AirDrop went idle: {:?}",
+        h.state().ops
+    );
+    assert!(
+        !h.state().ops.iter().any(|o| o == "scan"),
+        "automatic MT7925 scan must never send foreground scan: {:?}",
+        h.state().ops
+    );
+    h.line("event: scan-interrupted air-drop");
+    s.tick(t + sec(56));
+    h.state().ops.clear();
+    // 40 s later is past 30 s but still inside the 60 s backoff window: must not scan.
+    s.tick(t + sec(96));
+    assert!(
+        !h.state().ops.iter().any(|o| o.starts_with("scan")),
+        "scan fired before 60 s slow_scan backoff expired: {:?}",
+        h.state().ops
+    );
+    // An explicit connect right after scan-interrupted must not treat the interrupted
+    // scan as fresh results; it should trigger a foreground scan.
+    s.dispatch(1, &json!({"do":"wifi-connect","ssid":"Home"}), t + sec(97));
+    s.tick(t + sec(97));
+    assert!(
+        h.state().ops.iter().any(|o| o.starts_with("scan ") || o == "scan"),
+        "explicit connect after scan-interrupted should run foreground scan: {:?}",
+        h.state().ops
+    );
+}
 pub fn selftest() {
+    mt7925_skips_auto_scans_without_auto_connect_networks();
+    mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield();
     ax201_sof_7a70_adaptive_width();
     hold_radio_blocks_ondemand_wake_until_released_or_disconnected();
     sleep_and_wake();

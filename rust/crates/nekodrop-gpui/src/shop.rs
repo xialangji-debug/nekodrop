@@ -36,6 +36,7 @@ fn strings(v: &Value) -> Vec<String> {
 // Unlike a one-line label, the body determines the card height. Measure
 // with the same font, line height and available width as the rendered text.
 fn card_text(cx: &App, y: f32, width: f32, value: String, size: f32) -> (Div, f32) {
+    let value = thai::wrap(cx, value, width, size);
     let h = module_fields::wrapped_height(cx, &value, width, size);
     let body = at(31., y, width, h)
         .text_size(px(size))
@@ -213,7 +214,7 @@ impl Ui {
         let plugins = items(&installed["plugins"]);
         let orig = strings(&installed["modules"]);
         let want = self.prefs.shop.pending.as_ref().unwrap_or(&orig);
-        let hint = L::t("store.hint");
+        let hint = thai::wrap(cx, L::t("store.hint"), 488., 12.);
         let hint_h=forms::height(cx,&hint,488.);
         let header_h=52.+hint_h;
         let mut d=div().relative().w_full()
@@ -471,7 +472,7 @@ impl Ui {
         }
     }
     pub fn store(&self, cx: &mut Context<Self>) -> Div {
-        let hint = L::t("store.online.hint");
+        let hint = thai::wrap(cx, L::t("store.online.hint"), 474., 12.);
         let hint_h = forms::height(cx,&hint,474.);
         let header_h = 74. + hint_h;
         let refresh = L::t("store.refresh");
@@ -519,7 +520,7 @@ impl Ui {
                 11.,
                 SUB,
             ))
-            .child(click(button(414.,60.+hint_h,106.,28.,match L::code() {"zh"=>"开发文档","zh-Hant"=>"開發文件","ja"=>"開発ガイド","ko"=>"개발 문서","es"=>"Guía de API","fr"=>"Guide API","ru"=>"API плагинов","uk"=>"API плагінів",_=>"Developer docs"},false),
+            .child(click(button(414.,60.+hint_h,106.,28.,match L::code() {"zh"=>"开发文档","zh-Hant"=>"開發文件","ja"=>"開発ガイド","ko"=>"개발 문서","es"=>"Guía de API","fr"=>"Guide API","ru"=>"API плагинов","uk"=>"API плагінів","th"=>"เอกสารนักพัฒนา",_=>"Developer docs"},false),
                128810,cx,|_,_,cx|cx.open_url("https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md")));
         let sources = strings(&self.prefs.installed["sources"]);
         let mut y = 16. + header_h + 10.;

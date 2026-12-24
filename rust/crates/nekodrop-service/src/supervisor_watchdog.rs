@@ -200,6 +200,32 @@ impl SupervisorInner {
         }
         self.rt.pending.is_some()
     }
+    fn auto_scan_delay(&self) -> Duration {
+        if self.traits().slow_scan {
+            seconds((30u64 << self.rt.slow_scans.min(4)).min(300))
+        } else {
+            seconds(30)
+        }
+    }
+    fn auto_scan_ready(&self, now: Instant) -> bool {
+        let delay = self.auto_scan_delay();
+        self.effective_mode() == NetMode::Concurrent
+            && !self.mode_changing
+            && !self.rt.user_off
+            && self.wifi != "connected"
+            && !self.scanning
+            && self.rt.down.is_none_or(|t| age(now, t) > seconds(20))
+            && self.rt.scan_at.is_none_or(|t| age(now, t) > delay)
+            && self.rt.scan_backoff_at.is_none_or(|t| age(now, t) > delay)
+            && (!self.traits().slow_scan
+                || age(now, self.last_use) > seconds(10)
+                    && self
+                        .rt
+                        .known
+                        .all()
+                        .iter()
+                        .any(|k| k.has_key() && k.auto_connect))
+    }
     fn watch(&mut self, now: Instant, radio: bool, awdl: bool, tap: bool, wired: bool) {
         if self.rt.pending.is_some() {
             return;
@@ -374,27 +400,7 @@ impl SupervisorInner {
                 }
             }
         }
-        let delay = if self.traits().slow_scan {
-            (30u64 << self.rt.slow_scans.min(4)).min(300)
-        } else {
-            30
-        };
-        if !wired
-            && self.effective_mode() == NetMode::Concurrent
-            && !self.rt.user_off
-            && self.wifi != "connected"
-            && !self.scanning
-            && self.rt.down.is_none_or(|t| age(now, t) > seconds(20))
-            && self.rt.scan_at.is_none_or(|t| age(now, t) > seconds(delay))
-            && (!self.traits().slow_scan
-                || age(now, self.last_use) > seconds(10)
-                    && self
-                        .rt
-                        .known
-                        .all()
-                        .iter()
-                        .any(|k| k.has_key() && k.auto_connect))
-        {
+        if !wired && self.auto_scan_ready(now) {
             if self.traits().slow_scan {
                 self.rt.slow_scans = (self.rt.slow_scans + 1).min(4)
             }
@@ -551,6 +557,7 @@ impl Supervisor {
                         Some("interrupted") => {
                             s.scanning = false;
                             s.rt.rows.clear();
+                            s.rt.scan_backoff_at = Some(now);
                             if let Some(pc) = s.rt.pending_join.take() {
                                 if v["reason"] == "air-drop" {
                                     s.scan(pc["ssid"].as_str().unwrap_or(""), false, now);
@@ -897,14 +904,7 @@ impl Supervisor {
         let tap = check.is_some_and(|id| self.hw.has_gateway(id));
         let should_scan = {
             let s = self.lock();
-            s.rt.wanted
-                && s.state == RadioState::On
-                && s.effective_mode() == NetMode::Concurrent
-                && s.wifi != "connected"
-                && !s.rt.user_off
-                && !s.scanning
-                && s.rt.scan_at.is_none_or(|t| age(now, t) > seconds(30))
-                && s.rt.down.is_none_or(|t| age(now, t) > seconds(20))
+            s.rt.wanted && s.state == RadioState::On && s.auto_scan_ready(now)
         };
         let wired = should_scan && self.hw.wired();
         let woke = self.lock().rt.woke.is_some();

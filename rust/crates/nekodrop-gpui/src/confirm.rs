@@ -55,7 +55,7 @@ pub fn open(
     primary_label: impl Into<String>,
     on_ok: impl FnOnce(&mut Ui, &mut Context<Ui>) + 'static,
 ) {
-    let text = text.into();
+    let text = thai::wrap(cx, text.into(), BODY_W, 13.);
     let primary = primary_label.into();
     let height = height_for(cx, &text) as i32;
     let parent = cx.weak_entity();

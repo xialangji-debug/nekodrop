@@ -51,6 +51,7 @@
 #include "awdl_schedule.h"
 #include "coex_plan.h"
 #include "mtk_dev.h"
+#include "mtk_sniffer.h"
 #include "mtk_station.h"
 #include "pipe_server.h"
 #include "plat.h"
@@ -631,7 +632,12 @@ int main(int argc, char **argv) {
    * sniffer mode, which is on for scans alone. Without it a join waited 3 s for a
    * beacon it could not hear and then asked for neither HT nor VHT: 54 Mb/s at
    * most, no A-MPDU (#496, #503). */
-  bool listen_sniffer = false;
+  mtk::ScopedSniffer sniffer;
+  auto set_sniffer = [&](bool want) {
+    const bool ok = dev.set_sniffer(want);
+    if (dev.uses_scan_scoped_sniffer()) sniffer.result(want, ok, now_us());
+    return ok;
+  };
 
   auto station_on_air = [&]() -> bool { return sta && sta_dev && sta_dev->joined(); };
 
@@ -699,8 +705,7 @@ int main(int argc, char **argv) {
     for (uint8_t c = 149; c <= 165; c += 4) scan.channels.push_back(c);
     // The MT792x Concurrent station can join only 5 GHz; probing 2.4 GHz
     // here would waste off-channel time producing results the service discards.
-    listen_sniffer = false; /* finish_scan() turns it off */
-    if (!dev.set_sniffer(true)) {
+    if (!set_sniffer(true)) {
       scan.active = false;
       log_line("scan: firmware did not acknowledge sniffer mode");
       log_line("event: scan-interrupted retune");
@@ -734,9 +739,8 @@ int main(int argc, char **argv) {
   auto update_listen_sniffer = [&]() {
     if (!dev.uses_scan_scoped_sniffer() || scan.active) return;
     const bool want = station_on_air() && sta->state() == WifiStation::State::Listening;
-    if (want == listen_sniffer) return;
-    listen_sniffer = want;
-    if (!dev.set_sniffer(want))
+    if (!sniffer.due(want, now_us())) return;
+    if (!set_sniffer(want))
       log_fmt("station: firmware did not %s sniffer mode", want ? "enter" : "leave");
   };
 
@@ -760,7 +764,7 @@ int main(int argc, char **argv) {
 
   auto finish_scan = [&]() {
     const bool restored = restore_awdl_channel();
-    const bool sniffer_stopped = dev.set_sniffer(false);
+    const bool sniffer_stopped = set_sniffer(false);
     if (!sniffer_stopped) log_line("scan: firmware did not leave sniffer mode");
     scan.active = false;
     return restored && sniffer_stopped;
@@ -834,7 +838,7 @@ int main(int argc, char **argv) {
     // three scan channels. Keep the normal active/passive dwell per channel.
     if (!scan.home && scan.visits >= 3) {
       if (!restore_awdl_channel()) {
-        dev.set_sniffer(false);
+        set_sniffer(false);
         scan.active = false;
         log_line("event: scan-interrupted retune");
         return true;
@@ -919,6 +923,8 @@ int main(int argc, char **argv) {
     }
     here_last_us = t;
     if (want == at && w == dev.width_mhz() && !move_failed) {
+      // A missing sniffer acknowledgement is not proof of an off-channel
+      // radio. Keep the router TX queue independent of the retry budget.
       if (sta_dev) sta_dev->on_channel(at_router);
       return false;
     }
@@ -1609,7 +1615,11 @@ int main(int argc, char **argv) {
       /* A join begun during a scan would go unanswered too: a failed station
        * starts again once the scan is over. */
       if (!scan.active || sta->state() != WifiStation::State::Failed) sta->tick(now_us());
-      update_listen_sniffer();
+    }
+    // Clean up an interrupted scan even with no station. Never issue MCU
+    // commands from inside the RX callback.
+    update_listen_sniffer();
+    if (sta && sta_dev) {
       sta_dev->tick();
       RxFrame late{};
       while (sta_dev->take(late)) {
@@ -1775,6 +1785,7 @@ int main(int argc, char **argv) {
                 was_busy ? 2u : 8u);
         std::string rec_err;
         if (dev.recover_from_rx_stall(rec_err)) {
+          sniffer = {};
           log_fmt("rx-stall stage-2: recovered cleanly on ch %u", awdl_channel);
           ba_reorder.clear();
           peers.reset_all();

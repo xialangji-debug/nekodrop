@@ -361,6 +361,7 @@ public sealed partial class App : Application
             Settings.Save();
             ApplyMta();
         }
+        if (Settings.XiaomiMode == "everyone") return;
         if (XiaomiLyraAccountManager.TryLoad() is not null) return;
 
         var login = new XiaomiLyraLoginWindow { Owner = _settings };

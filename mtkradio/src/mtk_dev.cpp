@@ -3502,6 +3502,9 @@ size_t MtkDevice::poll(const RxHandler &on_rx) {
 bool MtkDevice::close() {
   bool clean = true;
   if (_dma_running && _proxy.is_open()) {
+    // After sleep the chip can lose the L1 mapping even though this process
+    // retained its cached base. Re-select the window before hand-back (#620).
+    _l1_base = 0xffffffffu;
     if (_verbose) {
       log("close stats: tx_data cidx=" + std::to_string(rr(_tx_data.reg_base + 0x8)) +
           " didx=" + std::to_string(rr(_tx_data.reg_base + 0xc)) +
@@ -3525,6 +3528,8 @@ bool MtkDevice::close() {
        * BEFORE resetting WFSYS and BEFORE DmaPool32 frees any AWE physical pages (#72). */
       const bool dma_idle = dma_disable(true, err);
       if (!dma_idle) log("shutdown: " + err);
+      // Never rely on a cached remap across the WFDMA reset either.
+      _l1_base = 0xffffffffu;
       const bool reset = wfsys_reset(err);
       if (!reset) log("shutdown: " + err);
       clean = dma_idle && reset;

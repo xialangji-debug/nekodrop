@@ -3,6 +3,70 @@ use super::*;
 use nekodrop_core::{history::TransferRecord, media_and_folders::SendRules};
 use nekodrop_core::l10n::L;
 
+/// Shell display names use DOS/UNC syntax (#687). Keep verbatim paths for IO,
+/// history, and namespaces where removing the prefix could change the target.
+pub(super) fn shell_display_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return path.into();
+    };
+    let Some(raw) = path.to_str() else {
+        return path.into();
+    };
+    let (candidate, rest) = match prefix.kind() {
+        Prefix::VerbatimDisk(_) if raw.as_bytes().get(6) == Some(&b'\\') => {
+            (raw[4..].to_owned(), &raw[7..])
+        }
+        Prefix::VerbatimUNC(server, share) if !server.is_empty() && !share.is_empty() => {
+            (format!(r"\\{}", &raw[8..]), &raw[8..])
+        }
+        _ => return path.into(),
+    };
+    // Do not force extended-length names through the legacy MAX_PATH limit.
+    if candidate.encode_utf16().count() >= 260 {
+        return path.into();
+    }
+    if rest.contains('/') || rest.split('\\').any(|part| {
+        let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        part.ends_with(['.', ' '])
+            || part.contains(':')
+            || matches!(stem.as_str(), "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$")
+            || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|n| matches!(n.as_bytes(), [b'0'..=b'9']) || matches!(n, "¹" | "²" | "³"))
+    }) {
+        return path.into();
+    }
+    candidate.into()
+}
+
+#[cfg(all(test, windows))]
+#[::core::prelude::v1::test]
+fn history_shell_paths_preserve_special_names_and_convert_drive_and_unc() {
+    use std::path::Path;
+    for (source, expected) in [
+        (r"\\?\D:\Users\demo\Downloads\nekodrop\a.jpg", r"D:\Users\demo\Downloads\nekodrop\a.jpg"),
+        (r"\\?\UNC\server\share\dir\a.jpg", r"\\server\share\dir\a.jpg"),
+        (r"\\?\C:\相册\实况 照片.MOV", r"C:\相册\实况 照片.MOV"),
+        (r"\\?\D:\", r"D:\"),
+    ] {
+        assert_eq!(shell_display_path(Path::new(source)).as_os_str(), expected);
+    }
+    // A non-BMP character contributes two UTF-16 units. Drive root is 3.
+    let below = format!(r"C:\{}\{}", "x".repeat(125), "📷".repeat(65));
+    assert_eq!(below.encode_utf16().count(), 259);
+    let extended = format!(r"\\?\{below}");
+    assert_eq!(shell_display_path(Path::new(&extended)), Path::new(&below));
+    let long = format!("{extended}z");
+    assert_eq!(shell_display_path(Path::new(&long)), Path::new(&long));
+    for same in [
+        r"C:\dir\a.jpg", r"\\server\share\a.jpg", r"\\.\PhysicalDrive0",
+        r"\\?\Volume{abc}\file", r"\\?\C:\dir\name.", r"\\?\D:\foo\..\x",
+        r"\\?\D:\AUX.jpg", r"\\?\D:\dir \x", r"\\?\D:\COM1.txt",
+    ] {
+        assert_eq!(shell_display_path(Path::new(same)).as_os_str(), same);
+    }
+}
+
 /// Fallback advance for a character that cannot be measured directly: CJK
 /// glyphs are a full em, other glyphs roughly 0.55 em (spaces 0.3 em).
 fn fallback_char_width(ch: char, size: f32) -> f32 {
@@ -149,6 +213,7 @@ fn language_name(code: &str) -> &str {
         "ja" => "日本語",
         "ru" => "Русский",
         "uk" => "Українська",
+        "th" => "ไทย",
         other => other,
     }
 }
@@ -170,17 +235,6 @@ pub(super) fn language_label(code: &str) -> String {
         .find(|(c, _)| c == code)
         .map(|(_, n)| n.clone())
         .unwrap_or_else(|| choices[0].1.clone())
-}
-
-/// Height of the "running as administrator" hint card on the General page,
-/// or 0 when the process is not elevated. Mirrors WPF `AdminHint`, which sits
-/// at the top of PageGeneral and pushes every card below it down.
-pub(crate) fn admin_hint_height() -> f32 {
-    if !nekodrop_win_platform::uac::is_elevated() {
-        return 0.;
-    }
-    let text = L::t("set.adminDrag");
-    super::preferences::text_height(&text, 452., 12., 16.).max(18.) + 24.
 }
 
 #[derive(Clone, Copy)]
@@ -407,11 +461,12 @@ impl Ui {
                             .map(std::path::Path::new)
                             .find(|p| p.exists())
                         {
+                            let reveal = shell_display_path(path);
                             if path.is_dir() {
                                 let _ =
-                                    std::process::Command::new("explorer.exe").arg(path).spawn();
+                                    std::process::Command::new("explorer.exe").arg(reveal).spawn();
                             } else {
-                                cx.reveal_path(path);
+                                cx.reveal_path(&reveal);
                             }
                         } else {
                             s.missing_history_item();
@@ -771,7 +826,7 @@ mod history_tests {
         history_visible_range,
     };
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn failed_sent_record_can_retry_but_not_copy() {
         assert_eq!(history_actions(true, true, true), (false, true));
         assert_eq!(history_actions(false, true, true), (false, false));
@@ -779,7 +834,7 @@ mod history_tests {
         assert_eq!(history_actions(false, false, true), (true, false));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn retry_preserves_order_and_directories_after_missing_first_path() {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a.txt");
@@ -798,7 +853,7 @@ mod history_tests {
     // Approximate number of rows visible in one 476 px page (476 / 64 = 7.4375).
     const ONE_PAGE_ROWS: usize = 8;
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_at_top_of_long_list() {
         // 8 intersecting rows plus 2 overscan rows on the leading edge.
         assert_eq!(
@@ -818,7 +873,7 @@ mod history_tests {
         );
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_mid_scroll_adds_overscan_on_both_edges() {
         // Ten whole rows scrolled past the top: first visible = 10, last = 18.
         let offset = HISTORY_ROW_STRIDE * 10.;
@@ -829,7 +884,7 @@ mod history_tests {
         assert_eq!(history_visible_range(639., 100), (7, 20));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_bottom_clamps_to_count() {
         let count = 50usize;
         let content_h = history_content_height(count);
@@ -846,7 +901,7 @@ mod history_tests {
         assert_eq!((start, end), (40, 50));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_beyond_end_clamps_to_bottom_window() {
         let max_offset = history_content_height(50) - HISTORY_VIEWPORT_HEIGHT;
         let bottom = history_visible_range(max_offset, 50);
@@ -863,14 +918,14 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_empty_list_is_always_empty() {
         for offset in [0., 1., 640., 100_000., -50., f32::INFINITY, f32::NAN] {
             assert_eq!(history_visible_range(offset, 0), (0, 0));
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_count_smaller_than_one_page_includes_everything() {
         for count in 1..ONE_PAGE_ROWS {
             assert_eq!(history_visible_range(0., count), (0, count));
@@ -884,7 +939,7 @@ mod history_tests {
         assert_eq!(history_visible_range(f32::INFINITY, 5), (0, 5));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_negative_offset_is_treated_as_top() {
         assert_eq!(history_visible_range(-1., 100), (0, 10));
         assert_eq!(history_visible_range(-100_000., 100), (0, 10));
@@ -893,7 +948,7 @@ mod history_tests {
         assert_eq!(history_visible_range(f32::NAN, 100), (0, 10));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_indexes_are_contiguous_unique_and_cover_visible_rows() {
         let count = 100usize;
         let max_offset = (history_content_height(count) - HISTORY_VIEWPORT_HEIGHT).max(0.);
@@ -919,7 +974,7 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn visible_range_is_monotonic_and_always_clamped() {
         for count in [0usize, 1, 2, 7, 8, 9, 10, 11, 50, 1000] {
             let mut prev = (0usize, 0usize);
@@ -944,7 +999,7 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn row_y_uses_top_padding_and_stride() {
         assert_eq!(history_row_y(0), HISTORY_ROW_TOP);
         assert_eq!(history_row_y(1), HISTORY_ROW_TOP + HISTORY_ROW_STRIDE);
@@ -963,7 +1018,7 @@ mod history_tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn content_height_matches_legacy_formula() {
         assert_eq!(history_content_height(0), 20.);
         assert_eq!(history_content_height(1), 84.);
@@ -982,7 +1037,7 @@ mod history_tests {
 #[cfg(test)]
 mod thumb_tests {
     use super::ThumbDrag;
-    #[test]
+    #[::core::prelude::v1::test]
     fn dragging_scroll_thumb_respects_grab_point_and_clamps_to_track() {
         let drag = ThumbDrag { origin: 105., travel: 300. };
         assert_eq!(drag.offset(0., 900.), 0.);

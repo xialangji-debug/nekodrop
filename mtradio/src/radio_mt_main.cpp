@@ -54,6 +54,7 @@
 #include "awdl_tx_window.h"
 #include "coex_plan.h"
 #include "mt7902.h"
+#include "mt_peer_policy.h"
 #include "mt_station.h"
 #include "pipe_server.h"
 #include "radio_link.h"
@@ -425,6 +426,7 @@ struct ClientMsg {
 constexpr uint16_t kStaEthernet = 0x100;   /* a frame from the TAP adapter */
 constexpr uint16_t kScanRequest = 0x101;   /* "scan [SSID hex]" on stdin */
 constexpr uint16_t kRejoinRequest = 0x102; /* "rejoin" on stdin */
+constexpr uint16_t kBackgroundScan = 0x103; /* "scan-bg [SSID hex]" on stdin */
 
 /* While AirDrop moves no data, Wi-Fi gets 12 of the 16 entries: AWDL keeps
  * the first four (a quarter second in every second) to be found. */
@@ -569,6 +571,7 @@ public:
           did++;
         }
       }
+      _data_lane_busy = !data.empty();
       if (_sta && !local.empty()) _sta->begin_tx_batch();
       while (!local.empty()) {
         handle(local.front());
@@ -935,7 +938,7 @@ private:
 
   /* ---- Scans for the service's Wi-Fi list: every channel in turn ---- */
   struct Scan {
-    bool active = false, ps_done = false;
+    bool active = false, ps_done = false, background = false;
     std::vector<uint8_t> channels, ssid;
     size_t next = 0;
     Clock::time_point until{}, started{};
@@ -943,10 +946,32 @@ private:
     std::map<uint8_t, std::pair<uint64_t, uint64_t>> heard; /* channel -> frames, beacons */
   } _scan;
 
-  void start_scan(const std::vector<uint8_t> &ssid) {
-    if (_scan.active) return;
+  bool bg_scan_must_yield() const {
+    return mt_policy::awdl_busy_for_bg_scan(
+        now_us(), _last_awdl_data_us, _data_lane_busy,
+        _mt7925_unicast_inflight + static_cast<unsigned>(_inflight_wcid.size()),
+        _window_retry_queue.size());
+  }
+
+  void start_scan(const std::vector<uint8_t> &ssid, bool background = false) {
+    if (_scan.active) {
+      if (!background && _scan.background) {
+        _scan.background = false;
+        if (ssid != _scan.ssid) {
+          _scan.ssid = ssid;
+          _scan.next = 0;
+        }
+      }
+      return;
+    }
+    if (background && bg_scan_must_yield()) {
+      say("scan: yielded to AirDrop traffic");
+      say("event: scan-interrupted air-drop");
+      return;
+    }
     _scan = Scan{};
     _scan.active = true;
+    _scan.background = background;
     _scan.ssid = ssid;
     _scan.started = Clock::now();
     for (uint8_t c = 36; c <= 64; c += 4) _scan.channels.push_back(c);
@@ -958,6 +983,13 @@ private:
   }
 
   unsigned scan_step() {
+    if (_scan.background && bg_scan_must_yield()) {
+      _scan.active = false;
+      _ps_asked = false;
+      say("scan: yielded to AirDrop traffic");
+      say("event: scan-interrupted air-drop");
+      return move_to(channel, channel > 14 ? width : 20);
+    }
     const auto now = Clock::now();
     if (!_scan.ps_done) {
       const bool running = _sta && _sta->state() == WifiStation::State::Running;
@@ -1069,7 +1101,11 @@ private:
       return true;
     }
     if (m.type == kScanRequest) {
-      start_scan(m.payload);
+      start_scan(m.payload, false);
+      return true;
+    }
+    if (m.type == kBackgroundScan) {
+      start_scan(m.payload, true);
       return true;
     }
     if (m.type == kRejoinRequest) {
@@ -1666,6 +1702,7 @@ private:
     uint8_t wcid = 0;
     bool sta_ok = false;
     bool ba_fallback = false;
+    mt_policy::StaAddRetry sta_retry{};
     Mt7902::PeerCaps caps;
     uint16_t seq = 0;     /* TID 0 sequence number, last used */
     uint16_t ack_seq = 0; /* TID 6 sequence number for pure TCP ACKs */
@@ -1690,6 +1727,36 @@ private:
     return nullptr;
   }
 
+  /* Retries sta_add() with bounded backoff from maintain_peers() (never on the
+   * TX/RX hot path) after removing any stale firmware STA record first. */
+  bool maybe_retry_sta_add(Peer &p) {
+    if (p.sta_ok) return false;
+    const uint64_t t = now_us();
+    if (!p.sta_retry.can_retry(t)) return false;
+    const bool was_slow = p.sta_retry.in_slow_backoff();
+    if (auto caps = _caps.find(mac_str(p.addr.data())); caps != _caps.end()) p.caps = caps->second;
+    (void)_dev.sta_remove(p.wcid, p.addr.data());
+    p.sta_ok = _dev.sta_add(p.wcid, p.addr.data(), p.caps);
+    if (p.sta_ok) {
+      p.sta_retry.note_ok();
+      p.ba_fallback = false;
+      p.addba_tries = 0;
+      g_stations_up = true;
+      say("station %s: wcid %u restored (firmware rate control)", mac_str(p.addr.data()).c_str(), p.wcid);
+    } else {
+      p.sta_retry.note_failed(now_us());
+      if (!was_slow && p.sta_retry.in_slow_backoff()) {
+        say("station %s: wcid %u sta_add still failing after %u tries; backing off to %llu s retries",
+            mac_str(p.addr.data()).c_str(), p.wcid, p.sta_retry.fail_count,
+            static_cast<unsigned long long>(p.sta_retry.cooldown_us() / 1000000ull));
+      } else if (p.sta_retry.fail_count <= 3) {
+        say("station %s: wcid %u sta_add retry #%u failed; retrying in %llu ms", mac_str(p.addr.data()).c_str(),
+            p.wcid, p.sta_retry.fail_count, static_cast<unsigned long long>(p.sta_retry.cooldown_us() / 1000ull));
+      }
+    }
+    return true;
+  }
+
   /* The peer's station, set up on first use; nullptr where not possible. */
   Peer *station(const uint8_t *mac) {
     if (!aggregate || channel <= 14) return nullptr;
@@ -1710,7 +1777,12 @@ private:
     auto caps = _caps.find(mac_str(mac));
     if (caps != _caps.end()) p.caps = caps->second;
     p.sta_ok = _dev.sta_add(p.wcid, mac, p.caps);
-    if (p.sta_ok) g_stations_up = true;
+    if (p.sta_ok) {
+      p.sta_retry.note_ok();
+      g_stations_up = true;
+    } else {
+      p.sta_retry.note_failed(now_us());
+    }
     say("station %s: wcid %u, %s (HT cap %04x, A-MPDU params %02x)", mac_str(mac).c_str(), p.wcid,
         p.sta_ok ? "firmware rate control" : "not accepted, fixed rates", p.caps.ht_cap, p.caps.ampdu_params);
     _peers.push_back(p);
@@ -1902,14 +1974,17 @@ private:
   }
 
   void recover_stalled_peers() {
+    std::set<uint8_t> target_wcids;
+    for (const auto &kv : _inflight_wcid) target_wcids.insert(kv.second);
+    const auto targeted = [&](const Peer &p) { return target_wcids.empty() || target_wcids.count(p.wcid) != 0; };
     for (Peer &p : _peers) {
-      if (p.tx_ba) end_peer_tx_ba(p, "tx-stall");
+      if (targeted(p) && p.tx_ba) end_peer_tx_ba(p, "tx-stall");
     }
     _dev.flush_tx();
     _flushing_stalled_wcid = true;
     _flushed_requeue.clear();
     for (Peer &p : _peers) {
-      if (p.sta_ok) {
+      if (targeted(p) && p.sta_ok) {
         _dev.sta_remove(p.wcid, p.addr.data());
         p.sta_ok = false;
       }
@@ -1935,11 +2010,20 @@ private:
       _flushed_requeue.clear();
     }
     for (Peer &p : _peers) {
+      if (!targeted(p)) continue;
       p.tx_ba = false;
       p.addba_pending = false;
       p.addba_tries = 0;
       p.bulk_frames = 0;
       p.sta_ok = _dev.sta_add(p.wcid, p.addr.data(), p.caps);
+      if (p.sta_ok) {
+        p.sta_retry.note_ok();
+      } else {
+        p.sta_retry.note_ok();
+        p.sta_retry.note_failed(now_us());
+        say("station %s: wcid %u sta_add failed during stall recovery; will retry", mac_str(p.addr.data()).c_str(),
+            p.wcid);
+      }
     }
     say("reset stalled WCID TX queues (inflight=%zu/%u, requeued=%u, free=%u)",
         _inflight_wcid.size(), _mt7925_unicast_inflight, requeued, _dev.tx_slots_free());
@@ -1960,13 +2044,14 @@ private:
       } else {
         const uint64_t flush_us =
             awdl::wcid_stall_flush_threshold_us(_inflight_wcid.size(), queue_empty, t, _last_peer_pm_us);
-        if (!_unicast_ba_reset_done && flush_us > 0 && t - _unicast_stall_since_us >= flush_us) {
+        if (!_unicast_ba_reset_done && flush_us > 0 && mt_policy::elapsed_at_least(t, _unicast_stall_since_us, flush_us)) {
           _unicast_ba_reset_done = true;
           const bool pm_recent = flush_us == awdl::kWcidStallFlushPmUS;
           say("TX BA queue stalled (%zu wcid / %u inflight%s, %s); flushing WCID",
               _inflight_wcid.size(), _mt7925_unicast_inflight, pm_recent ? ", peer PM" : "",
               _dev.tx_ring_state().c_str());
           recover_stalled_peers();
+          t = now_us();
           if (_inflight_wcid.empty()) {
             _last_wcid_done = _wcid_tx_done;
             _unicast_stall_since_us = 0;
@@ -1980,7 +2065,8 @@ private:
               return;
             }
           }
-        } else if (t - _unicast_stall_since_us >= 2500000ull && (heavy || _dev.tx_slots_free() < 64u) && !g_card_dead) {
+        } else if (mt_policy::elapsed_at_least(t, _unicast_stall_since_us, 2500000ull) &&
+                   (heavy || _dev.tx_slots_free() < 64u) && !g_card_dead) {
           say("TX unicast queue wedged (%zu wcid / %u inflight for 2.5 s, %s); restarting radio",
               _inflight_wcid.size(), _mt7925_unicast_inflight, _dev.tx_ring_state().c_str());
           g_card_dead = true;
@@ -1996,9 +2082,21 @@ private:
         end_peer_tx_ba(p, "idle");
       }
     }
-    if (_mt7925_unicast_inflight == 0 && _inflight_wcid.empty() && queue_empty && _window_retry_queue.empty()) {
+    // sta_remove/sta_add synchronously wait for firmware. Even a fixed-rate
+    // peer can have data in flight that does not appear in _inflight_wcid.
+    const bool data_idle = queue_empty && _window_retry_queue.empty() &&
+                           _mt7925_unicast_inflight == 0 && _inflight_wcid.empty();
+    if (data_idle && _inflight.empty() && on_awdl_air() && !_scan.active) {
+      for (Peer &p : _peers) {
+        if (!p.sta_ok && maybe_retry_sta_add(p)) {
+          t = now_us();
+          break;
+        }
+      }
+    }
+    if (data_idle) {
       for (auto it = _peers.begin(); it != _peers.end();) {
-        if (!it->tx_ba && it->last_active_us && t - it->last_active_us >= 45000000ull) {
+        if (!it->tx_ba && mt_policy::peer_idle_expired(it->last_active_us, t)) {
           for (uint8_t tid = 0; tid < 8; ++tid) {
             _rx_reorder.on_delba(it->addr.data(), tid, [this](const uint8_t *d, size_t l, uint8_t, int8_t dbm) {
               queue_rx_to_client(d, l, dbm);
@@ -2023,7 +2121,7 @@ private:
       if (!p || !p->sta_ok) return decline_addba(f);
       const uint64_t t_now = now_us();
       p->last_active_us = t_now;
-      if (p->tx_ba && t_now - p->last_tx_ba_us >= 1000000ull) {
+      if (p->tx_ba && mt_policy::elapsed_at_least(t_now, p->last_tx_ba_us, 1000000ull)) {
         end_peer_tx_ba(*p, "peer restarted session");
       }
       const uint16_t params = static_cast<uint16_t>(f.data[27] | f.data[28] << 8);
@@ -2147,7 +2245,7 @@ private:
   uint8_t _follow_away[16] = {};
   uint8_t _follow_ch = 0;
   Clock::time_point _follow_drain_since{};
-  bool _timeshare = false, _ps_asked = false;
+  bool _timeshare = false, _ps_asked = false, _data_lane_busy = false;
   Clock::time_point _ps_at{}, _running_since{};
   uint64_t _last_awdl_data_us = 0, _last_sta_data_us = 0;
   uint64_t _here_us = 0, _here_total_us = 0, _here_last_us = 0;
@@ -2868,19 +2966,13 @@ int main(int argc, char **argv) {
           relay.push({kRejoinRequest, {}});
           continue;
         }
-        if (std::strncmp(line, "scan", 4) != 0) continue;
         std::vector<uint8_t> ssid;
-        for (const char *h = line + 4; *h;) {
-          if (*h == ' ') {
-            h++;
-            continue;
-          }
-          if (!std::isxdigit(static_cast<unsigned char>(h[0])) || !std::isxdigit(static_cast<unsigned char>(h[1]))) break;
-          const char b[3] = {h[0], h[1], 0};
-          if (ssid.size() < 32) ssid.push_back(static_cast<uint8_t>(std::strtoul(b, nullptr, 16)));
-          h += 2;
+        const auto scan_cmd = mt_policy::parse_scan_command(line, ssid);
+        if (scan_cmd == mt_policy::ScanCommand::Background) {
+          relay.push({kBackgroundScan, ssid});
+        } else if (scan_cmd == mt_policy::ScanCommand::Foreground) {
+          relay.push({kScanRequest, ssid});
         }
-        relay.push({kScanRequest, ssid});
       }
     }).detach();
     std::thread timer;

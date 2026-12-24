@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! 9-language localization (`zh`, `zh-Hant`, `en`, `fr`, `es`, `ko`, `ja`, `ru`, `uk`)
+//! 10-language localization (`zh`, `zh-Hant`, `en`, `fr`, `es`, `ko`, `ja`, `ru`, `uk`, `th`)
 //! and Crowdin `en.json` source export, mirroring `app/NekoDrop.Core/Localization/L10n.cs`.
 
 use crate::l10n_strings::STRINGS;
@@ -21,6 +21,7 @@ pub const SUPPORTED_LOCALES: &[(&str, &str)] = &[
     ("ja", "ja-JP"),
     ("ru", "ru-RU"),
     ("uk", "uk-UA"),
+    ("th", "th-TH"),
 ];
 
 const PACK_EN: &str = include_str!("../../../../app/client/Locales/en.json");
@@ -31,6 +32,7 @@ const PACK_KO: &str = include_str!("../../../../app/client/Locales/ko.json");
 const PACK_JA: &str = include_str!("../../../../app/client/Locales/ja.json");
 const PACK_RU: &str = include_str!("../../../../app/client/Locales/ru.json");
 const PACK_UK: &str = include_str!("../../../../app/client/Locales/uk.json");
+const PACK_TH: &str = include_str!("../../../../app/client/Locales/th.json");
 
 fn embedded_pack_json(code: &str) -> Option<&'static str> {
     match code {
@@ -41,6 +43,7 @@ fn embedded_pack_json(code: &str) -> Option<&'static str> {
         "ja" => Some(PACK_JA),
         "ru" => Some(PACK_RU),
         "uk" => Some(PACK_UK),
+        "th" => Some(PACK_TH),
         _ => None,
     }
 }
@@ -49,14 +52,26 @@ fn packs() -> &'static HashMap<&'static str, HashMap<String, String>> {
     static PACKS: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
     PACKS.get_or_init(|| {
         let mut map = HashMap::new();
-        for code in ["zh-Hant", "fr", "es", "ko", "ja", "ru", "uk"] {
+        for code in ["zh-Hant", "fr", "es", "ko", "ja", "ru", "uk", "th"] {
             if let Some(raw) = embedded_pack_json(code) {
-                let parsed: HashMap<String, String> = serde_json::from_str(raw).unwrap_or_default();
+                let mut parsed: HashMap<String, String> = serde_json::from_str(raw).unwrap_or_default();
+                if code == "th" {
+                    parsed.values_mut().for_each(keep_trailing_thai_mark);
+                }
                 map.insert(code, parsed);
             }
         }
         map
     })
+}
+
+// GPUI 0.2.2 culls a zero-width glyph that sits on the right edge of its box,
+// so a label ending in a Thai vowel or tone mark loses it. A thin space after
+// the mark keeps it inside.
+fn keep_trailing_thai_mark(text: &mut String) {
+    if text.ends_with(|c| matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')) {
+        text.push('\u{2009}');
+    }
 }
 
 fn strings_map() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
@@ -128,6 +143,7 @@ impl L {
             "ja" => "ja",
             "ru" => "ru",
             "uk" => "uk",
+            "th" => "th",
             _ => "en",
         }
     }
@@ -228,7 +244,7 @@ impl L {
         Ok(english.len())
     }
 
-    /// Validates all 9 locales, placeholder parity, and `app/client/Locales/en.json` parity.
+    /// Validates all 10 locales, placeholder parity, and `app/client/Locales/en.json` parity.
     pub fn self_test() -> Result<(usize, usize), Vec<String>> {
         static PH_RE: OnceLock<Regex> = OnceLock::new();
         let ph_re = PH_RE.get_or_init(|| {
@@ -258,6 +274,7 @@ impl L {
             ("ru-RU", "ru"),
             ("ru-KZ", "ru"),
             ("uk-UA", "uk"),
+            ("th-TH", "th"),
             ("de-DE", "en"),
         ] {
             if Self::detect("auto", input) != want {
@@ -267,7 +284,7 @@ impl L {
 
         let all_packs = packs();
         let all_strings = strings_map();
-        for &code in &["zh-Hant", "fr", "es", "ko", "ja", "ru", "uk"] {
+        for &code in &["zh-Hant", "fr", "es", "ko", "ja", "ru", "uk", "th"] {
             if Self::detect(code, "de-DE") != code {
                 failures.push(format!("explicit locale {code} was not applied"));
             }
@@ -333,9 +350,9 @@ mod tests {
 
     #[test]
     fn l10n_self_test_and_formatting() {
-        let (langs, count) = L::self_test().expect("all 9 locales valid");
-        assert_eq!(langs, 9);
-        assert_eq!(count, 1072);
+        let (langs, count) = L::self_test().expect("all 10 locales valid");
+        assert_eq!(langs, 10);
+        assert_eq!(count, 1080);
         assert_eq!(L::t_for("en", "send.unconfirmed"),
             "No final receipt. Check with the receiver before sending again.");
         assert_eq!(L::t_for("zh", "send.unconfirmed"),
@@ -343,6 +360,8 @@ mod tests {
         assert_eq!(L::t_for("zh", "perm.ancs"), "读取 iPhone 通知（ANCS）");
         assert_eq!(L::t_for("zh", "set.tab.race"), "竞速");
         assert_eq!(L::t_for("ja", "set.tab.race"), "レース");
+        assert_eq!(L::t_for("th", "set.tab.appleid"), "บัญชี\u{2009}");
+        assert_eq!(L::t_for("th", "accept"), "รับ");
         assert_eq!(L::t_for("zh", "set.tab.mcp"), "AI 助手");
         assert_eq!(L::t_for("ja", "mcp.copy"), "コピー");
         assert_eq!(L::t_for("zh", "set.uiFont"), "界面字体");

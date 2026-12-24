@@ -310,6 +310,7 @@ impl Ui {
             ));
             if !text(plugin, "description").is_empty() {
                 let description = text(plugin, "description");
+                let description = thai::wrap(cx, description, 436., 12.);
                 let height = wrapped_height(cx, &description, 436., 12.);
                 d = d.child(paragraph(34., 436., height, description, 12., SUB));
                 y += height + 5.;
@@ -318,6 +319,7 @@ impl Ui {
                 // What the reference tells the user about a module nekodrop has not
                 // checked, before its settings are trusted (`store.unverified`).
                 let warning = L::t("store.unverified");
+                let warning = thai::wrap(cx, warning, 436., 12.);
                 let height = wrapped_height(cx, &warning, 436., 12.);
                 d = d.child(paragraph(y - 6., 436., height, warning, 12., SUB));
                 y += height + 5.;
@@ -337,7 +339,8 @@ impl Ui {
                 Some("choice") => 298.,
                 _ => 280.,
             };
-            let label = text(spec, "label");
+            let label = thai::wrap(cx, text(spec, "label"), label_width, 13.);
+            let hint = thai::wrap(cx, hint, label_width, 12.);
             let h = wrapped_height(cx, &label, label_width, 13.);
             let sub = wrapped_height(cx, &hint, label_width, 12.);
             let content = (h + sub).max(if hint.is_empty() { 32. } else { 38. });

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "../src/iwxreg.h"
+#include "../src/iwx_igtk_cmd.h"
 #include "../src/iwx_mld_cmd.h"
 #include "../src/iwx_channel.h"
 #include "../src/iwx_pci.h"
@@ -43,6 +44,21 @@ static int failures = 0;
   } while (0)
 
 int main(int argc, char **argv) {
+  EXPECT_SIZE(IgtkCmdV2, 52);
+  // Compare the entire firmware command against bytes, not a second C++ struct.
+  const uint8_t test_igtk[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+  for (unsigned id : {4u, 5u}) {
+    const auto cmd = iwx_igtk_cmd_v2(id, test_igtk, 0x060504030201ULL);
+    uint8_t expected[52] = {2};
+    std::memcpy(expected + 4, test_igtk, 16);
+    expected[36] = static_cast<uint8_t>(id);
+    // AP station 0 at offset 40; little-endian receive sequence at 44.
+    for (unsigned i = 0; i < 6; ++i) expected[44 + i] = static_cast<uint8_t>(i + 1);
+    if (std::memcmp(&cmd, expected, sizeof(expected)) != 0) {
+      std::printf("FAIL MGMT_MCAST_KEY v2 wire image for slot %u\n", id);
+      ++failures;
+    }
+  }
   static_assert(iwx_primary80_position(140) == IWX_PHY_VHT_CTRL_POS_1_ABOVE);
   static_assert(iwx_primary80_position(136) == IWX_PHY_VHT_CTRL_POS_1_BELOW);
   static_assert(iwx_primary80_position(144) == IWX_PHY_VHT_CTRL_POS_2_ABOVE);

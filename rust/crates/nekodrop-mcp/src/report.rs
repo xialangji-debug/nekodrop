@@ -3,6 +3,16 @@
 use serde_json::{json, Value};
 use std::fmt::Write;
 
+// A healthy Wi-Fi adapter does not imply a healthy USB Bluetooth function
+// (#662). Never infer a failed start from a missing row or a failed CM query.
+pub fn bluetooth_failed_start(s: &Value) -> bool {
+    s.pointer("/windows_evidence/net_devices/bluetooth_usb")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|row| {
+            row["CONFIGRET"] == 0 && row["problem"] == 10 && row["DN_STARTED"] == false
+        }))
+}
+
 /// One observed signal and one check. The most recent event is not necessarily
 /// the incident the user meant; the client matches time and direction in chat.
 pub fn analysis(s: &Value) -> Value {
@@ -32,7 +42,7 @@ pub fn analysis(s: &Value) -> Value {
             "已到达接收确认阶段",
             "让对端确认接收，再试一个小文件。",
         ),
-        "cancelled" => (
+        "cancelled" | "rx-cancelled" => (
             "传输已取消",
             "本次记录不足以判断连接故障",
             "确认哪一端取消，再重试一次。",
@@ -71,6 +81,31 @@ pub fn analysis(s: &Value) -> Value {
             "接收会话建立异常",
             "数据通道可能未建立",
             "让两端连接同一非隔离网络，再发一个小文件。",
+        ),
+        "rx-declined" => (
+            "已拒绝接收请求",
+            "已到达接收确认阶段",
+            "确认是否由接收端主动拒绝。",
+        ),
+        "tx-gatt-error" => (
+            "发送时蓝牙 GATT 连接或查询失败",
+            "尚未进入 Wi-Fi 直连阶段，不能仅凭这条记录判断是哪个蓝牙控制器",
+            "确认对端仍在互传页面，核对两端蓝牙状态。",
+        ),
+        "lost" => (
+            "接收未完成",
+            "当前记录未指明中断原因",
+            "核对接收提示与同一时段的日志分类。",
+        ),
+        stage if stage.starts_with("rx-") && stage.ends_with("-error") => (
+            "接收阶段出错",
+            "需要核对接收失败的具体阶段",
+            "在最近事件中查看对应的 rx 阶段。",
+        ),
+        stage if stage.starts_with("tx-") && stage.ends_with("-error") => (
+            "发送阶段出错",
+            "需要核对发送失败的具体阶段",
+            "在最近事件中查看对应的 tx 阶段。",
         ),
         "asking" | "offered" => (
             "最近事件是接收请求",
@@ -111,6 +146,11 @@ pub fn analysis(s: &Value) -> Value {
             "并发模式已回退",
             "当前模式与所选模式不同",
             "核对网卡支持的模式和当前信道。",
+        ),
+        "" if bluetooth_failed_start(s) => (
+            "Windows 报告 USB 蓝牙控制器启动失败（Code 10）",
+            "蓝牙发现可能受影响；Wi-Fi 在线不能排除蓝牙故障，也不能据此确定原因",
+            "在设备管理器中核对蓝牙控制器状态。若有多个控制器，请确认实际使用的是哪一个。",
         ),
         _ if s["error_present"] == true => (
             "客户端报告错误",
@@ -206,6 +246,9 @@ pub fn render(s: &Value) -> String {
     let _=writeln!(out,"|nekodrop|{}|\n|Windows Build|{}.{}|\n|无线网卡|{} · {}|\n|模式 / 信道|{} / {}|\n|在线协议|{}|\n|近 10 分钟分类事件|{} 条（采集范围内）|\n",
     cell(&s["version"]),cell(&os["CurrentBuildNumber"]),cell(&os["UBR"]),cell(&radio["card"]),cell(&radio["hardwareId"]),
     cell(radio.get("effectiveMode").filter(|v|!v.is_null()).unwrap_or(&radio["mode"])),cell(&radio["channel"]),online,cell(&s["log_window"]["events_10m"]));
+    if bluetooth_failed_start(s) {
+        out.push_str("**蓝牙**：至少一个 USB 蓝牙控制器启动失败（Code 10）。Wi-Fi 可能仍正常。详见第 05 节；若有多张网卡，请核对实际使用的蓝牙控制器。\n\n");
+    }
     out.push_str("null 或缺项表示未取得；false 表示否。unix_ms 为 Unix 毫秒，age_s 为相对采集时间的秒数。事件由新到旧。\n");
     let at = s["unix_ms"].as_u64();
     let age = |t: &Value| {
@@ -461,6 +504,61 @@ pub fn render(s: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bluetooth_failed_start_is_separate_from_wifi_and_transfer_outcome() {
+        let mut s = json!({"online":true,"radio":{"wifi":"connected"},"windows_evidence":{
+            "net_devices":{"bluetooth_usb":[
+                {"CONFIGRET":0,"problem":0,"DN_STARTED":true},
+                {"CONFIGRET":0,"problem":10,"DN_STARTED":false}
+            ]}}});
+        assert!(bluetooth_failed_start(&s));
+        assert!(analysis(&s)["observed"].as_str().unwrap().contains("Code 10"));
+        assert!(render(&s).split("## 01").next().unwrap().contains("Code 10"));
+        for (key, value, expected) in [
+            ("online", json!(false), "没有运行中的传输协议"),
+            ("service_connected", json!(false), "本机服务未连接"),
+            ("radio", json!({"mode":"off"}), "无线电已关闭"),
+            ("radio", json!({"deaf":true}), "无线电接收停滞"),
+            ("radio", json!({"concurrentFallback":true}), "并发模式已回退"),
+        ] {
+            let mut other = s.clone();
+            other[key] = value;
+            assert_eq!(analysis(&other)["observed"], expected);
+            assert!(bluetooth_failed_start(&other));
+        }
+        s["unix_ms"] = json!(2000);
+        s["trace"] = json!([[1900,"airdrop","declined",0,1]]);
+        assert_eq!(analysis(&s)["observed"], "发送请求被拒绝");
+        for (stage, expected) in [
+            ("rx-declined", "已拒绝接收请求"),
+            ("rx-handshake-error", "接收阶段出错"),
+            ("tx-gatt-error", "发送时蓝牙 GATT 连接或查询失败"),
+            ("tx-transfer-error", "发送阶段出错"),
+            ("lost", "接收未完成"),
+            ("rx-cancelled", "传输已取消"),
+        ] {
+            s["trace"] = json!([[1900,"mtav1",stage,0,1]]);
+            assert_eq!(analysis(&s)["observed"], expected);
+            assert!(bluetooth_failed_start(&s));
+        }
+        for stage in ["started", "future-stage"] {
+            s["trace"] = json!([[1900,"mtav1",stage,0,1]]);
+            assert!(!analysis(&s)["observed"].as_str().unwrap().contains("Code 10"));
+        }
+        s["unix_ms"] = json!(601901);
+        assert!(analysis(&s)["observed"].as_str().unwrap().contains("Code 10"));
+        for invalid in [
+            json!({"CONFIGRET":1,"problem":10,"DN_STARTED":false}),
+            json!({"CONFIGRET":0,"problem":10,"DN_STARTED":true}),
+            json!({"CONFIGRET":0,"problem":22,"DN_STARTED":false}),
+            json!({"CONFIGRET":0,"problem":10}),
+        ] {
+            s["windows_evidence"]["net_devices"]["bluetooth_usb"][1] = invalid;
+            assert!(!bluetooth_failed_start(&s));
+        }
+        assert!(!bluetooth_failed_start(&json!({})));
+    }
 
     #[test]
     fn time_and_summary() {

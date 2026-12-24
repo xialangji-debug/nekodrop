@@ -3,6 +3,7 @@
 #include "awdl_peer_table.h"
 #include "awdl_policy.h"
 #include "mtk_caps.h"
+#include "mtk_sniffer.h"
 
 #include <array>
 #include <cassert>
@@ -683,7 +684,29 @@ void test_frames_for_a_peer_elsewhere_wait_aside() {
 
 } // namespace
 
+static void test_scoped_sniffer() {
+  mtk::ScopedSniffer s;
+  assert(s.off() && !s.due(false, 0) && s.due(true, 0));
+  s.result(true, true, 0);
+  assert(!s.off() && !s.due(true, 1));
+  s.result(false, false, 100);
+  assert(!s.off() && !s.due(false, 500099));
+  assert(s.due(false, 500100));
+  s.result(false, true, 500100);
+  assert(s.off() && !s.due(false, 500101));
+  // Even a failed enter needs a confirmed leave on scan interruption.
+  s.result(true, false, 600000);
+  assert(!s.off() && s.due(false, 600001));
+  for (unsigned i = 0; i < 3; ++i) {
+    const uint64_t now = 700000 + 500000 * i;
+    assert(s.due(false, now));
+    s.result(false, false, now);
+  }
+  assert(!s.due(false, 9000000) && s.due(true, 9000000));
+}
+
 int main() {
+  test_scoped_sniffer();
   test_multipeer_isolation_and_eviction();
   test_addba_response_front_dedup_and_full_eviction();
   test_rx_stall_tracker_busy_vs_quiet_and_awdl_isolation();

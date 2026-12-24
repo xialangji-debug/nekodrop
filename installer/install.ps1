@@ -646,8 +646,129 @@ function Move-NekoImageIfLocked([string]$Image) {
   }
 }
 
+# Some Windows PowerShell 5.1 providers reject the CodeSigningCert template
+# (#666). Keep the same store, non-exportable key and SHA-256 signing policy.
+function New-NekoDriverCertificate {
+  $options = @{
+    Subject = $CertSubject
+    CertStoreLocation = 'Cert:\CurrentUser\My'
+    KeyExportPolicy = 'NonExportable'
+    HashAlgorithm = 'SHA256'
+    NotAfter = (Get-Date).AddYears(10)
+    ErrorAction = 'Stop'
+  }
+  try {
+    New-SelfSignedCertificate @options -Type CodeSigningCert
+  } catch {
+    $first = $_.Exception.Message
+    Write-Warning "New-SelfSignedCertificate (CodeSigningCert): $first; trying explicit code-signing EKU"
+    try {
+      New-SelfSignedCertificate @options -Type Custom -KeyAlgorithm RSA -KeyLength 2048 `
+        -Provider 'Microsoft Enhanced RSA and AES Cryptographic Provider' -KeySpec Signature `
+        -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3'
+    } catch {
+      throw "New-SelfSignedCertificate failed (CodeSigningCert: $first; Custom: $($_.Exception.Message)). Previous driver trust unchanged."
+    }
+  }
+}
+
+function Invoke-NekoDriverSigning([scriptblock]$Sign) {
+  $cert = New-NekoDriverCertificate
+  if (-not $cert.Thumbprint) { throw 'New-SelfSignedCertificate returned no driver certificate' }
+  try {
+    try {
+      $public = Join-Path $driver 'nekodrop-signing.cer'
+      Export-Certificate -Cert $cert -FilePath $public | Out-Null
+      foreach ($store in $TrustStores) {
+        Import-Certificate -FilePath $public -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+      }
+      & $Sign $cert
+    } finally {
+      Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+    }
+  } catch {
+    # A partial import or signing failure must not revoke the installed driver.
+    foreach ($store in $TrustStores) {
+      $path = "Cert:\LocalMachine\$store\$($cert.Thumbprint)"
+      if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -ErrorAction Continue }
+    }
+    throw
+  }
+  # Retire the old public certificates only after signing and key deletion.
+  foreach ($store in $TrustStores) {
+    Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object {
+      $_.Subject -eq $CertSubject -and $_.Thumbprint -ne $cert.Thumbprint
+    } | ForEach-Object { Remove-Item -LiteralPath $_.PSPath }
+  }
+}
+
+function Set-NekoServiceImage([string]$Exe, [string]$ServiceArgs) {
+  # A single Windows command line preserves the quotes around paths with
+  # spaces through Start-Process on Windows PowerShell 5.1.
+  $arguments = 'config {0} binPath= "\"{1}\"{2}"' -f $Service, $Exe, $ServiceArgs
+  $config = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+  if ($config.ExitCode -ne 0) { throw "sc.exe config $Service binPath exited $($config.ExitCode)" }
+}
+
 if ($SelfTest) {
   $fail = @()
+  # Shadow PKI and store operations only in this scope. No real keys or trust.
+  & {
+    $Service = 'NekoDropService'
+    function Start-Process($ArgumentList) {
+      if ($ArgumentList -cne 'config NekoDropService binPath= "\"C:\Program Files\nekodrop\nekodrop-engine.exe\" service"') {
+        throw "Incorrect service command: $ArgumentList"
+      }
+      [pscustomobject]@{ ExitCode = 0 }
+    }
+    Set-NekoServiceImage 'C:\Program Files\nekodrop\nekodrop-engine.exe' ' service'
+    $CertSubject = 'CN=fixture'
+    $TrustStores = 'Root', 'TrustedPublisher'
+    $driver = $PSScriptRoot
+    $ops = New-Object 'System.Collections.Generic.List[string]'
+    function New-SelfSignedCertificate($Type, $HashAlgorithm, $KeyExportPolicy, $TextExtension, $CertStoreLocation) {
+      $ops.Add($Type)
+      if ($Type -eq 'CodeSigningCert') { throw 'template rejected' }
+      if ($scenario -eq 'create') { throw 'provider rejected' }
+      if ($Type -ne 'Custom' -or $HashAlgorithm -ne 'SHA256' -or $KeyExportPolicy -ne 'NonExportable' -or
+          $CertStoreLocation -ne 'Cert:\CurrentUser\My' -or $TextExtension -ne '2.5.29.37={text}1.3.6.1.5.5.7.3.3') {
+        throw 'wrong fallback certificate options'
+      }
+      [pscustomobject]@{ Thumbprint = 'new' }
+    }
+    function Export-Certificate { }
+    function Import-Certificate($CertStoreLocation) {
+      if ($scenario -eq 'import' -and $CertStoreLocation -like '*TrustedPublisher') { throw 'import rejected' }
+    }
+    function Get-ChildItem($store) {
+      foreach ($id in 'old','new') {
+        [pscustomobject]@{ Subject = $CertSubject; Thumbprint = $id; PSPath = "$store\$id" }
+      }
+    }
+    function Test-Path($LiteralPath) { $scenario -ne 'import' -or $LiteralPath -notlike '*TrustedPublisher*' }
+    function Remove-Item($LiteralPath, [switch]$DeleteKey) {
+      if ($DeleteKey) { $ops.Add('key') } else { $ops.Add($LiteralPath.Split('\')[-1]) }
+    }
+    foreach ($scenario in 'create','import','sign','success') {
+      $ops.Clear()
+      $failure = ''
+      try {
+        Invoke-NekoDriverSigning {
+          $ops.Add('sign')
+          if ($scenario -eq 'sign') { throw 'signing rejected' }
+        }
+      } catch { $failure = $_.Exception.Message }
+      $want = @{
+        create = 'CodeSigningCert,Custom'
+        import = 'CodeSigningCert,Custom,key,new'
+        sign = 'CodeSigningCert,Custom,sign,key,new,new'
+        success = 'CodeSigningCert,Custom,sign,key,old,old'
+      }
+      if (($ops -join ',') -ne $want[$scenario] -or ($scenario -eq 'success') -ne ($failure -eq '')) {
+        throw "Driver signing fixture $scenario failed: $ops / $failure"
+      }
+    }
+  }
   function Dev([string]$id, [string]$name = '', [string]$class = 'Net') {
     [pscustomobject]@{ InstanceId = $id; FriendlyName = $name; Name = $name; Class = $class }
   }
@@ -1342,6 +1463,17 @@ if ($lanShareOnly) {
   '  skipped: Windows retains the adapter. No AirDrop driver or driver certificate is installed.'
 } else {
 'Driver'
+# Upgrades just removed the legacy executable. Point an existing service at
+# the copied payload before signing can fail, so the recovery trap can start
+# it (#666). Do not create, enable or start a service in this step.
+$serviceExe = if ($hasUnified) { Join-Path $Target 'nekodrop-engine.exe' } else { Join-Path $Target 'nekodrop-service-rs.exe' }
+$serviceArgs = if ($hasUnified) { ' service' } else { '' }
+Step 'refresh the existing service image path' {
+  if (-not (Test-Path -LiteralPath $serviceExe -PathType Leaf)) { throw "Rust service missing: $serviceExe" }
+  if (Get-Service $Service -ErrorAction SilentlyContinue) {
+    Set-NekoServiceImage $serviceExe $serviceArgs
+  }
+}
 $driver = Join-Path $Target 'driver'
 # The WinUSB package for the USB adapters. Optional in the stage: a PCI-only
 # installer carries just the register proxy.
@@ -1365,16 +1497,8 @@ function Invoke-SignTool([string]$Tool, [string[]]$Arguments) {
   [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($output -join ' ').Trim() }
 }
 Step 'sign the driver packages (register proxy, WinUSB) with a certificate made and trusted on this PC' {
-  foreach ($store in $TrustStores) {
-    Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq $CertSubject } | Remove-Item
-  }
-  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $CertSubject `
-            -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable `
-            -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(10)
-  try {
-    $public = Join-Path $driver 'nekodrop-signing.cer'
-    Export-Certificate -Cert $cert -FilePath $public | Out-Null
-    foreach ($store in $TrustStores) { Import-Certificate -FilePath $public -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
+  Invoke-NekoDriverSigning {
+    param($cert)
     # Run signtool from the stage folder so its SDK DLLs do not stay in $Target.
     $signtool = Join-Path $Source 'shell\signtool.exe'
     $driverFiles = @('winawdl_regproxy.cat', 'winawdl_regproxy.dll')
@@ -1440,8 +1564,6 @@ Step 'sign the driver packages (register proxy, WinUSB) with a certificate made 
       & $signtool sign /q /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
       if ($LASTEXITCODE -ne 0) { "    the Explorer menu package could not be signed ($LASTEXITCODE)" }
     }
-  } finally {
-    Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
   }
 }
 Step 'add the driver packages to the store (binds nothing)' {
@@ -1565,30 +1687,11 @@ if ($lanShareOnly) {
 } else {
 'Service'
 Step 'install NekoDropService (LocalSystem) and start it if enabled' {
-  $unified = Join-Path $Target 'nekodrop-engine.exe'
-  $legacySvc = Join-Path $Target 'nekodrop-service-rs.exe'
-  if (Test-Path -LiteralPath $unified -PathType Leaf) {
-    $exe = $unified
-    $svcArgs = ' service'
-  } elseif (Test-Path -LiteralPath $legacySvc -PathType Leaf) {
-    $exe = $legacySvc
-    $svcArgs = ''
-  } else {
-    throw "Rust service missing: $unified"
-  }
-  $binPathValue = "`"$exe`"$svcArgs"
+  $binPathValue = "`"$serviceExe`"$serviceArgs"
   if (-not (Get-Service $Service -ErrorAction SilentlyContinue)) {
     New-Service -Name $Service -BinaryPathName $binPathValue -DisplayName 'nekodrop AirDrop' `
       -Description 'AirDrop on the built-in Wi-Fi card: owns the card while AirDrop is on.' -StartupType Automatic | Out-Null
     sc.exe failure $Service reset= 86400 actions= restart/5000/restart/30000/""/0 | Out-Null
-  } else {
-    # Start-Service does not update the BinaryPathName of an existing service:
-    # reinstalling into another folder would keep starting the old copy.
-    # Pass one Windows command line so PowerShell 5.1 preserves the literal
-    # quotes that SCM needs around an executable path containing spaces.
-    $arguments = 'config {0} binPath= "\"{1}\"{2}"' -f $Service, $exe, $svcArgs
-    $config = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
-    if ($config.ExitCode -ne 0) { throw "sc.exe config $Service binPath exited $($config.ExitCode)" }
   }
   if (Test-Path -LiteralPath $restoreAuto) {
     if ((Get-Service -Name $Service).StartType -eq 'Manual') {

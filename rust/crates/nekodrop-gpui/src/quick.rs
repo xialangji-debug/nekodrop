@@ -198,6 +198,16 @@ impl Ui {
             s.quick_popup=None;s.links_ui.home()
         }));
         y+=30.;
+        if self.state.airdrop_issue.is_some() && !lan_only {
+            let account = at(10., y, 240., 30.).rounded(px(6.))
+                .hover(|s| s.bg(rgb(TINT)))
+                .child(txt(4., 15., 231., L::t("aid.checkAccount"), 12., RED));
+            menu = menu.child(click(account, 71126, cx, |s, w, cx| {
+                s.quick_popup = None;
+                s.navigate(Some(2), w, cx);
+            }));
+            y += 30.;
+        }
         let status = if lan_only { "LAN".to_owned() } else { channel_tip(wifi, self.demo) };
         menu = menu
             .child(at(12., y + 8., 238., 1.).bg(rgb(EDGE)))

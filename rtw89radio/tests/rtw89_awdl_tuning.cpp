@@ -221,6 +221,103 @@ void first_burst(uint8_t ch, unsigned stride) {
     CHECK(!AwdlDrain::opening_soon(&s, s.heardUS + kPeerScheduleStaleUS - 10));
 }
 
+void return_rate(uint8_t ch) {
+    using namespace awdl_sched;
+    constexpr uint64_t t = 1000000, e = 65536;
+    PeerSyncInfo sync{};
+    sync.awPeriodTU = 16;
+    sync.downCounterTU = 64;
+    for (unsigned k = 0; k < 16; ++k) sync.channels[k] = k % 2 ? 6 : ch;
+    PeerSchedule s{};
+    s.assumeZero = true;
+    s.note(sync, t, ch);
+    AwdlDrain d;
+    Link l;
+    l.run(Probe::kWarmup, Probe::kBase);
+    l.run(Probe::kProbes, Probe::kFast);
+    CHECK(l.probe.fast());
+    const auto submit = [&](uint64_t at, uint16_t expected) {
+        const auto slot = d.admit(&s, at);
+        CHECK(slot.phase == Phase::Returning);
+        const auto ticket = l.probe.select(l.base, slot, 3000, 32);
+        CHECK(ticket.rate == expected);
+        l.probe.submitted(ticket);
+        return ticket;
+    };
+    const auto prove = [&](uint64_t start) {
+        std::array<Probe::Ticket, Probe::kFirst> tickets{};
+        for (auto& a : tickets) a = submit(start + 3000, Probe::kBase);
+        for (unsigned k = 0; k < tickets.size(); ++k) {
+            // Submission alone cannot authorize fast TX.
+            CHECK(l.probe.select(l.base, d.admit(&s, start + 3100 + k), 3000, 32).rate == Probe::kBase);
+            l.done(tickets[k], true, 100 + k);
+        }
+    };
+    prove(t);
+    l.done(submit(t + 3400, Probe::kFast), true, 100);
+    l.done(submit(t + 3600, Probe::kFast), false, 100);
+    for (int i = 0; i < 8; ++i) l.done(submit(t + 3800 + i * 200, Probe::kBase), true, 100);
+    CHECK(l.probe.fast()); // one loss closes this opening, not the entire stream
+    prove(t + 2 * e);
+    l.done(submit(t + 2 * e + 3600, Probe::kFast), true, 100);
+    ++s.sequenceChanges;
+    l.done(submit(t + 2 * e + 3800, Probe::kBase), true, 100);
+    CHECK(l.probe.stats.return_sent == 3 && l.probe.stats.return_acked == 2);
+
+    // Late ACKs and stale generations cannot authorize a new window.
+    for (unsigned i = 0; i < Probe::kFirst; ++i) {
+        l.done(submit(t + 4 * e + 3000 + i, Probe::kBase), true, 100, false);
+    }
+    std::array<Probe::Ticket, Probe::kFirst> old{};
+    for (auto& a : old) a = submit(t + 4 * e + 4000, Probe::kBase);
+    for (auto& a : old) l.done(a, true, 6000);
+    prove(t + 6 * e);
+    const auto a = submit(t + 6 * e + 3500, Probe::kFast);
+    const auto b = submit(t + 6 * e + 3501, Probe::kFast);
+    l.done(a, false);
+    l.done(b, false);
+    CHECK(!l.probe.fast() && l.probe.stats.backed_off == 1);
+    l.done(submit(t + 6 * e + 7600, Probe::kBase), true, 100);
+}
+
+void tail_depth(uint8_t ch) {
+    using namespace awdl_sched;
+    constexpr uint64_t t = 1000000, end = t + 65536;
+    PeerSyncInfo sync{};
+    sync.awPeriodTU = 16;
+    sync.downCounterTU = 64;
+    for (unsigned k = 0; k < 16; ++k) sync.channels[k] = k % 2 ? 6 : ch;
+    PeerSchedule s{};
+    s.assumeZero = true;
+    s.note(sync, t, ch);
+    AwdlDrain d;
+    const auto hold = [&](unsigned left, unsigned pending, unsigned cap = 60) {
+        return d.tail_hold(&s, d.admit(&s, end - left), pending, cap);
+    };
+    CHECK(!hold(12001, 59));
+    CHECK(!hold(12000, 5) && hold(12000, 6));
+    CHECK(!hold(11000, 5) && hold(11000, 6));
+    CHECK(!hold(10999, 1) && hold(10999, 2));
+    CHECK(!hold(9001, 15, 16) && hold(9000, 2, 16));
+    CHECK(!hold(7000, 1) && hold(7000, 2));
+    CHECK(!hold(6999, 0) && hold(6999, 1));
+    CHECK(!hold(6500, 1, 0));
+    const auto edge = d.admit(&s, end - 6200);
+    CHECK(!d.tail_hold(nullptr, edge, 59, 60));
+    CHECK(d.admit(&s, end - 6000).phase == Phase::Hold);
+    ++s.sequenceChanges;
+    d.admit(&s, end);
+    CHECK(!d.tail_hold(&s, edge, 59, 60));
+    CHECK(!d.tail_hold(&s, d.admit(&s, t + kPeerScheduleStaleUS), 59, 60));
+
+    // The next home slot is contiguous: never taper at a nominal EAW edge.
+    sync.channels[1] = ch;
+    s = {};
+    s.assumeZero = true;
+    s.note(sync, t, ch);
+    CHECK(!hold(11000, 59) && !hold(6200, 59) && !hold(1, 59));
+}
+
 void recovery(uint8_t ch) {
     using namespace awdl_sched;
     constexpr uint64_t t = 1000000, start = t + 20000;
@@ -383,6 +480,8 @@ void test_awdl_tuning() {
         schedule(ch);
         first_burst(ch, 4);
         first_burst(ch, 2);
+        return_rate(ch);
+        tail_depth(ch);
         recovery(ch);
     }
     he80();

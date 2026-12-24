@@ -418,6 +418,14 @@ impl Supervisor {
         {
             s.rt.fixed.he80_ready = true;
         }
+        if matches!(line.trim(), "rtw8922-he80: rx-observed" | "radio: rtw8922-he80: rx-observed")
+            && s.fixed_station_active() && s.rt.he && s.awdl_attached
+            && s.rt.fixed.he80_ready && s.rt.fixed.attach_by.is_none()
+            && !s.rt.fixed.he80_observed
+        {
+            s.rt.fixed.he80_observed = true;
+            changed = true;
+        }
         match v["event"].as_str() {
             Some("bss") => {
                 if let Some(ap) =
@@ -495,6 +503,10 @@ impl Supervisor {
                 }
                 Client { attached } => {
                     s.awdl_attached = *attached;
+                    if !*attached {
+                        s.rt.fixed.he80_observed = false;
+                        s.cancel_fixed_phy();
+                    }
                     if *attached && s.rt.fixed.attach_by.is_some_and(|deadline| now < deadline) {
                         s.rt.fixed.attach_by = None;
                         s.note("rtw8922-sta: phy-attached");
@@ -672,13 +684,14 @@ impl Supervisor {
     // station identity and gateway evidence live. A new pipe attachment is
     // mandatory; on failure give the baseline child exactly one chance.
     fn apply_fixed_he80(&self, now: Instant) {
-        let (epoch, traits, enable) = {
+        let (epoch, traits, enable, request) = {
             let mut s = self.lock();
-            let request = s.rt.fixed.he80_request.take();
+            let request = s.rt.fixed.he80_request;
             let expired = s.rt.fixed.attach_by.is_some_and(|until| now >= until);
             if !s.fixed_station_active() || !s.rt.wanted || s.rt.pending.is_some()
                 || s.rt.woke.is_some() || s.rt.retry_at.is_some()
             {
+                s.cancel_fixed_phy();
                 return;
             }
             let enable = if expired {
@@ -687,36 +700,54 @@ impl Supervisor {
                     s.fault("RTL8922AE AWDL reconnect timed out".into(), now);
                     return;
                 }
+                s.rt.fixed.phy_outcome = Some("fallback");
                 s.note("rtw8922-sta: he-fallback");
                 false
             } else {
-                let Some(enable) = request else { return };
-                if !s.fixed_he80_ready() || age(now, s.last_data) < seconds(5) {
-                    s.note("rtw8922-sta: phy-busy");
+                let Some(trial) = request else { return };
+                if !s.fixed_he80_ready() || trial.last_data != s.last_data
+                    || age(now, trial.since) >= seconds(10)
+                {
+                    s.cancel_fixed_phy();
                     return;
                 }
-                enable
+                // Do not drop a click just because the last transfer ended
+                // <5 s ago. No extra time is granted for newly arrived data.
+                if age(now, s.last_data) < seconds(5) { return; }
+                trial.enable
             };
-            (s.rt.epoch, s.traits(), enable)
+            (s.rt.epoch, s.traits(), enable, request)
         };
-        if enable && !self.hw.supports_he80_rx() {
+        let supported = !enable || self.hw.supports_he80_rx();
+        let alive = self.hw.alive(true) && self.hw.alive(false);
+        {
+            // Capability probing runs without the state lock. Re-check
+            // cancellations, mode changes and new traffic before stopping.
             let mut s = self.lock();
-            if s.rt.epoch == epoch {
-                s.rt.fixed.he80_ready = false;
-                s.note("rtw8922-sta: he-unavailable");
+            if s.rt.epoch != epoch || s.rt.fixed.he80_request != request { return; }
+            if !alive || request.is_some_and(|trial| {
+                !s.fixed_he80_ready() || trial.last_data != s.last_data
+            }) {
+                s.cancel_fixed_phy();
+                return;
             }
-            return;
-        }
-        if !self.hw.alive(true) || !self.hw.alive(false) || self.lock().rt.epoch != epoch {
-            return;
+            s.rt.fixed.he80_request = None;
+            if !supported {
+                s.rt.fixed.he80_ready = false;
+                s.rt.fixed.phy_outcome = Some("unavailable");
+                s.note("rtw8922-sta: he-unavailable");
+                return;
+            }
         }
         let stopped = self.hw.stop(traits, true);
         let mut s = self.lock();
         if s.rt.epoch != epoch { return; }
         if !stopped {
+            s.rt.fixed.phy_outcome = Some("failed");
             s.note("rtw8922-sta: phy-stop-failed");
             return;
         }
+        s.rt.fixed.he80_observed = false;
         s.rt.he = enable;
         s.rt.awdl_started = false;
         s.awdl_attached = false;
@@ -824,6 +855,8 @@ impl Supervisor {
                 s.rt.fixed.awdl = Repair::Waiting(now);
                 if s.rt.he {
                     s.rt.he = false;
+                    s.rt.fixed.he80_observed = false;
+                    s.rt.fixed.phy_outcome = Some("fallback");
                     s.note("rtw8922-sta: he-fallback");
                 }
                 s.rt.fixed.attach_by = None;
@@ -840,6 +873,8 @@ impl Supervisor {
                 let mut s = self.lock();
                 if s.fixed_station_active() && s.rt.he && s.rt.wanted && s.rt.pending.is_none() {
                     s.rt.he = false;
+                    s.rt.fixed.he80_observed = false;
+                    s.rt.fixed.phy_outcome = Some("fallback");
                     s.note("rtw8922-sta: he-fallback");
                     drop(s);
                     result = self.start_awdl();

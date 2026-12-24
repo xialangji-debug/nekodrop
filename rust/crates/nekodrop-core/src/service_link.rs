@@ -264,6 +264,12 @@ impl ServiceLink {
             .await
     }
 
+    /// Unlike a panel keepalive, an offer/upload preempts a pending PHY switch.
+    pub async fn touch_transfer(&self) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::TOUCH, "airTransfer": true}))
+            .await
+    }
+
     pub async fn transfer_done(&self) -> bool {
         self.send_command(json!({"do": service_protocol::commands::TRANSFER_DONE}))
             .await

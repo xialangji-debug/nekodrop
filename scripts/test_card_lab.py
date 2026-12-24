@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,43 @@ class Lab(unittest.TestCase):
                     self.assertEqual(result["family"], family[0])
                 for name in result.get("inspect", []):
                     self.assertTrue((lab.ROOT/name).is_file(), name)
+
+    def test_radio_desktop_and_status_counter_schemas_agree(self):
+        radio = lab.read("rtw89radio/src/radio_rtw89_main.cpp")
+        desktop = lab.read("rust/crates/nekodrop-gpui/src/live/radio_trace.rs")
+        for group in ("link", "flow", "perf", "tune", "queue"):
+            with self.subTest(group=group):
+                keys = getattr(lab, group.upper() + "_KEYS")
+                fmt = radio.split('std::printf("rtw8922-' + group + ': ', 1)[1].split('\\n"', 1)[0]
+                self.assertEqual(re.findall(r"([a-z0-9_]+)=%(?:llu|u)", fmt), keys)
+                self.assertIn('"' + " ".join(keys) + '"', desktop)
+                sample = "rtw8922-" + group + ": " + " ".join(k + "=0" for k in keys)
+                self.assertIsNotNone(getattr(lab, group.upper() + "_LINE").fullmatch(sample))
+
+    def test_desktop_counters_are_scoped_to_the_last_explicit_link(self):
+        link = ("1800000000000 rtw8922-link: station=0 channel=149 width=80 "
+                "tail_holds=0 tail_us=0 return_m8=0 return_ack=0\n")
+        queue = ("1800000000001 rtw8922-queue: early_ba=1 defer_polls=3 "
+                 "return_polls=20 recoveries=2 recovered=1 holds=4 recovery_us=500\n")
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder)/"desktop.txt"
+            for bad in ["2", "0 private", "+1", "-1", "18446744073709551616"]:
+                log.write_text(link.replace("station=0", "station=" + bad) + queue)
+                self.assertNotIn("rtw8922_queue", lab.progress(log))
+            log.write_text(link + queue)
+            first = lab.progress(log)
+            self.assertEqual(first["rtw8922_link"]["station"], 0)
+            self.assertEqual(first["rtw8922_queue"]["recovery_us"], 500)
+            self.assertNotIn("rtw8922_sta", first)
+            station = link.replace("station=0 channel=149", "station=1 channel=44")
+            log.write_text(link + queue + "1800000001000 rtw8922-sta: start\n" + station)
+            second = lab.progress(log)
+            self.assertEqual(second["rtw8922_link"]["station"], 1)
+            self.assertEqual(second["channel"], 44)
+            self.assertNotIn("rtw8922_queue", second)
+            log.write_text(station + queue + "1800000002000 rtw8922-sta: handback\n" +
+                           queue.replace("early_ba=1", "early_ba=123"))
+            self.assertEqual(lab.progress(log)["rtw8922_queue"]["early_ba"], 1)
 
     def test_fixed_station_tuning_is_optional_numeric_and_isolated(self):
         sample = ("radio: rtw8922-tune: rx_mcs_peak=9 m7_bytes=51 m8_bytes=30 "

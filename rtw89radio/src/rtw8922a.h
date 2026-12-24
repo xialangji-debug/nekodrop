@@ -122,6 +122,9 @@ public:
         return rtw89::StationFlow::aggregate_blocked(tx_[0].releases, tx_ba_window_);
     }
     uint16_t awdl_ba_limit() const { return tx_ba_window_; }
+    bool awdl_tail_full(const awdl_sched::PeerSchedule* schedule) const {
+        return drain_.tail_hold(schedule, admission_, tx_[0].releases.pending(), tx_ba_window_);
+    }
     bool awdl_recovering(const awdl_sched::PeerSchedule* schedule) const {
         return drain_.pressure_hold(schedule, admission_, tx_[0].releases.pending(), tx_ba_window_);
     }

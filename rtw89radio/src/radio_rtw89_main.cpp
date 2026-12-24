@@ -477,14 +477,16 @@ int main(int argc, char** argv) {
     std::optional<rtw89::AwdlBaTx> ba;
     mtk::RxBaReorder rx_reorder;
 #ifdef RTW89_EXPERIMENTAL_STA
-    rx_reorder.set_deliver_late(sta != nullptr);
-    rx_reorder.set_bounded_window(sta != nullptr);
+    rtw89::configure_awdl_rx(rx_reorder);
     rtw89::AwdlBurst burst;
+    rtw89::AwdlSamples samples;
     rtw89::AwdlWait wait;
     std::vector<uint8_t> tap_frame;
     uint64_t tx_busy = 0, tx_overflow = 0, tx_peak = 0;
     uint64_t preflight = 0, tx_ba_bytes = 0, rx_ba_bytes = 0, rx_ba_retries = 0;
-    uint64_t rx_he80 = 0, rx_he80_retry = 0;
+    uint64_t rx_he80 = 0, rx_he80_retry = 0, tail_holds = 0;
+    uint64_t he_baseline = 0;
+    bool he_notified = false;
     uint64_t early_ba = 0, deferred_ba = 0, return_polls = 0, recovery_holds = 0;
 #endif
     std::array<RxBaSession, 8> rx_ba_sessions{};
@@ -526,6 +528,8 @@ int main(int argc, char** argv) {
         }
         if (session_changed) {
 #ifdef RTW89_EXPERIMENTAL_STA
+            he_baseline = rx_he80;
+            he_notified = false;
             deferred.discard();
 #endif
             reset_rx_ba();
@@ -636,7 +640,7 @@ int main(int argc, char** argv) {
         const auto tuned = device.current_channel();
 #ifdef RTW89_EXPERIMENTAL_STA
         tx_peak = (std::max)(tx_peak, static_cast<uint64_t>(tx_q.size()));
-        if (sta) wait.polled(now);
+        wait.polled(now);
 #endif
         if (ba) {
             const auto& stats = device.tx_stats();
@@ -676,7 +680,7 @@ int main(int argc, char** argv) {
             if (ba->delba_pending()) {
                 if (!peer_away) len = ba->build_delba(action.data(), action.size());
 #ifdef RTW89_EXPERIMENTAL_STA
-            } else if (sta && peer_away && ba->defer_first_ask(now, awdl_sched::kPeerPauseCeilingUS)) {
+            } else if (peer_away && ba->defer_first_ask(now, awdl_sched::kPeerPauseCeilingUS)) {
                 ++deferred_ba;
 #endif
             } else if (ba->ask_count() == 0 || !peer_away) {
@@ -728,13 +732,13 @@ int main(int argc, char** argv) {
                 // Seed at zero *before* the first payload gets through. If
                 // the first sample is taken after a whole SHM batch, the
                 // shared bulk detector ignores that entire first batch.
-                if (sta && ba_candidate && !ba->bulk_detector().last_us)
+                if (ba_candidate && !ba->bulk_detector().last_us)
                     ba->note_frame_count(now, ba_payload_frames);
 #endif
                 const bool ba_peer = ba_candidate &&
                     std::memcmp(frame.data() + 4, ba->peer().data(), ba->peer().size()) == 0;
 #ifdef RTW89_EXPERIMENTAL_STA
-                if (sta && ba_peer && ba->defer_first_ask(now, awdl_sched::kPeerPauseCeilingUS) &&
+                if (ba_peer && ba->defer_first_ask(now, awdl_sched::kPeerPauseCeilingUS) &&
                     ba_schedule_peer == ba->peer() && ba_schedule.shouldPause(now)) {
                     wait.block(rtw89::AwdlWait::Reason::PeerAway, now_us());
                     break; // Keep both the unsent payload and the first request.
@@ -749,17 +753,24 @@ int main(int argc, char** argv) {
                     if (schedule && schedule->shouldPause(at)) {
 #endif
 #ifdef RTW89_EXPERIMENTAL_STA
-                        if (sta) wait.block(rtw89::AwdlWait::Reason::PeerAway, at);
+                        wait.block(rtw89::AwdlWait::Reason::PeerAway, at);
 #endif
                         break;
                     }
 #ifdef RTW89_EXPERIMENTAL_STA
                     // A full BA window cannot move until the next poll. Keep both
                     // MSDUs and the sequence untouched; flush the batch below.
-                    if (sta && device.awdl_aggregate_blocked()) {
+                    if (device.awdl_aggregate_blocked()) {
                         ++tx_busy;
                         ++preflight;
                         wait.block(rtw89::AwdlWait::Reason::Full, now_us());
+                        break;
+                    }
+                    // Keep both MSDUs and their sequence in the host queue
+                    // until there is airtime; never delay STA/control sends.
+                    if (sta && device.awdl_tail_full(schedule)) {
+                        ++tail_holds;
+                        wait.block(rtw89::AwdlWait::Reason::Tail, at);
                         break;
                     }
                     if (sta && device.awdl_recovering(schedule)) {
@@ -793,7 +804,7 @@ int main(int argc, char** argv) {
                 if (sent == Rtw8922a::TxResult::Busy) {
 #ifdef RTW89_EXPERIMENTAL_STA
                     ++tx_busy;
-                    if (sta) wait.block(rtw89::AwdlWait::Reason::Full, now_us());
+                    wait.block(rtw89::AwdlWait::Reason::Full, now_us());
 #endif
                     break; // Retain both MSDUs and poll for TX completions.
                 }
@@ -812,8 +823,8 @@ int main(int argc, char** argv) {
                     if (is_data) ++tx_data_sent;
                     if (ba_peer) ba_payload_frames += amsdu ? 2u : 1u;
 #ifdef RTW89_EXPERIMENTAL_STA
-                    if (sta && qos) tx_ba_bytes += qos_frame.size();
-                    if (sta && !qos && ba_peer && !ba->bulk() && ba->note_frame_count(now, ba_payload_frames)) {
+                    if (qos) tx_ba_bytes += qos_frame.size();
+                    if (!qos && ba_peer && !ba->bulk() && ba->note_frame_count(now, ba_payload_frames)) {
                         // At the shared 6-frame threshold, publish the batch,
                         // poll RX, then run the existing negotiation path.
                         ++early_ba;
@@ -1041,13 +1052,11 @@ int main(int argc, char** argv) {
                     ++rx_ba_frames;
                     rx_ba_last_rate = desc.data_rate;
 #ifdef RTW89_EXPERIMENTAL_STA
-                    if (sta) {
-                        rx_ba_bytes += f.size();
-                        if (f[1] & 0x08u) ++rx_ba_retries;
-                        if (rtw89::received_he80(desc)) {
-                            ++rx_he80;
-                            if (f[1] & 0x08u) ++rx_he80_retry;
-                        }
+                    rx_ba_bytes += f.size();
+                    if (f[1] & 0x08u) ++rx_ba_retries;
+                    if (rtw89::received_he80(desc)) {
+                        ++rx_he80;
+                        if (f[1] & 0x08u) ++rx_he80_retry;
                     }
 #endif
                     if (desc.ampdu && !rx_ba_aggregate_logged) {
@@ -1069,6 +1078,14 @@ int main(int argc, char** argv) {
             failed = true;
             break;
         }
+#ifdef RTW89_EXPERIMENTAL_STA
+        // A ready radio and a successful awdld launch are not proof that
+        // the peer actually used HE. Signal once per attached client.
+        if (sta && client_address_set && !he_notified && rx_he80 > he_baseline) {
+            he_notified = true;
+            log_line("rtw8922-he80: rx-observed");
+        }
+#endif
         if (rx_block_ack) {
             const auto emit_reordered = [&](const uint8_t* d, size_t n, uint8_t ch, int8_t dbm) {
                 if (client_address_set)
@@ -1220,8 +1237,9 @@ int main(int argc, char** argv) {
 #endif
 
         const auto tp = std::chrono::steady_clock::now();
-        if (tp - last_report >= std::chrono::seconds(5)) {
-            const auto& st = device.tx_stats();
+        const auto& st = device.tx_stats();
+        const bool periodic = tp - last_report >= std::chrono::seconds(5);
+        if (periodic) {
             std::printf("radio: rx: %llu frames (%llu self, %llu AWDL action, %llu data, "
                         "%llu AWDL data [%llu group, %llu to us, %llu AWDL hardware A1 matches]), "
                         "%llu addressed to us (%llu hardware A1 matches) "
@@ -1278,58 +1296,63 @@ int main(int argc, char** argv) {
                             rtw89::format_rx_rate(rx_ba_last_rate).c_str());
                 last_rx_ba_report = rx_ba_frames;
             }
-#ifdef RTW89_EXPERIMENTAL_STA
-            if (sta) {
-                const auto tap = sta->tap().write_stats();
-                // Numeric counters only. Do not copy frame contents or AP/peer identifiers.
-                std::printf("rtw8922-flow: rx_data=%llu rx_ba=%llu reordered=%llu gaps=%llu "
-                            "late=%llu duplicates=%llu deferred_drop=%llu tx_data=%llu ampdu=%llu "
-                            "acked=%llu amsdu=%llu retry_fail=%llu rate_down=%llu tx_busy=%llu "
-                            "tx_peak=%llu tx_drop=%llu sta_rx_drop=%llu sta_tx_drop=%llu "
-                            "tap_peak=%llu tap_drop=%llu tap_fail=%llu sta_rate=%u sta_fail=%llu\n",
-                            rx_awdl_to_us, rx_ba_frames, rx_reorder.reordered(), rx_reorder.timeouts(),
-                            rx_reorder.late(), rx_reorder.duplicates(), deferred.drops(), tx_data_sent,
-                            st.ampdu_submitted, st.ampdu_acked, st.amsdu_submitted, st.bulk_retry_fail,
-                            st.bulk_rate_fallbacks, tx_busy, tx_peak, tx_overflow, adapter.rx_drops(),
-                            sta->tx_wait_dropped(), tap.queued_max, tap.drops, tap.failed,
-                            static_cast<unsigned>(device.station_flow().rate()), device.station_flow().failures());
-                // Separate, numeric-only line: the original 23-field flow
-                // record remains readable by older diagnostics.
-                const bool fresh = ba_schedule.known() && ba_schedule.fresh(now_us());
-                std::printf("rtw8922-perf: slide_ready=%llu resync=%llu shm_rx_drop=%u "
-                            "crc=%llu icv=%llu rx_rate=%u tx_rate=%u vht=%llu "
-                            "rx_ba_bytes=%llu tx_ba_bytes=%llu rx_retry=%llu ba_limit=%u "
-                            "preflight=%llu peer_us=%llu full_us=%llu slots_valid=%u slots_here=%u\n",
-                            rx_reorder.slide_released(), rx_reorder.resyncs(), pipe.shm_rx_drops(),
-                            rx_crc, rx_icv, static_cast<unsigned>(rx_ba_last_rate),
-                            static_cast<unsigned>(st.bulk_current_rate), st.bulk_vht_submitted,
-                            rx_ba_bytes, tx_ba_bytes, rx_ba_retries, static_cast<unsigned>(device.awdl_ba_limit()),
-                            preflight, wait.peer_us, wait.full_us, static_cast<unsigned>(fresh),
-                            fresh ? ba_schedule.presentEntries() : 0u);
-                const auto& probe = device.awdl_probe();
-                const auto& r = probe.stats;
-                const auto& d = device.awdl_drain().stats;
-                std::printf("rtw8922-tune: rx_mcs_peak=%u m7_bytes=%llu m8_bytes=%llu "
-                            "m8_tx=%llu m8_ack=%llu m8_fail=%llu probes=%llu promoted=%llu "
-                            "backoff=%llu slower=%llu leave_fail=%llu return_fail=%llu "
-                            "middle_fail=%llu unknown_fail=%llu fail_run=%u depth=%u "
-                            "drains=%llu lead_us=%llu he80_rx=%llu he80_retry=%llu\n",
-                            r.cap_peak, r.base_bytes, r.fast_bytes, r.fast_sent, r.fast_acked, r.fast_failed,
-                            r.probes, r.promoted, r.backed_off, r.slower, d.leaving, d.returning, d.interior,
-                            d.unknown, d.max_run, d.peak, d.drains, device.awdl_drain().extra_us(now_us()),
-                            rx_he80, rx_he80_retry);
-                std::printf("rtw8922-queue: early_ba=%llu defer_polls=%llu return_polls=%llu "
-                            "recoveries=%llu recovered=%llu holds=%llu recovery_us=%llu\n",
-                            early_ba, deferred_ba, return_polls, d.recoveries, d.recovered,
-                            recovery_holds, wait.recovery_us);
-            }
-#endif
             std::fflush(stdout);
             last_report = tp;
         }
-
 #ifdef RTW89_EXPERIMENTAL_STA
-        if (sta) {
+        if (samples.due(now, rx_ba_frames, tx_ba_bytes, st.ampdu_acked, periodic)) {
+            const auto tap = sta ? sta->tap().write_stats() : TapAdapter::WriteStats{};
+            // Report both policies; a later mode switch must not relabel
+            // an earlier slow transfer. The four existing schemas stay stable.
+            const auto& r = device.awdl_probe().stats;
+            std::printf("rtw8922-link: station=%u channel=%u width=%u tail_holds=%llu tail_us=%llu "
+                        "return_m8=%llu return_ack=%llu\n",
+                        sta ? 1u : 0u, static_cast<unsigned>(active_ch), static_cast<unsigned>(active_width),
+                        tail_holds, wait.tail_us, r.return_sent, r.return_acked);
+            // Numeric counters only. Do not copy frame contents or AP/peer identifiers.
+            std::printf("rtw8922-flow: rx_data=%llu rx_ba=%llu reordered=%llu gaps=%llu "
+                        "late=%llu duplicates=%llu deferred_drop=%llu tx_data=%llu ampdu=%llu "
+                        "acked=%llu amsdu=%llu retry_fail=%llu rate_down=%llu tx_busy=%llu "
+                        "tx_peak=%llu tx_drop=%llu sta_rx_drop=%llu sta_tx_drop=%llu "
+                        "tap_peak=%llu tap_drop=%llu tap_fail=%llu sta_rate=%u sta_fail=%llu\n",
+                        rx_awdl_to_us, rx_ba_frames, rx_reorder.reordered(), rx_reorder.timeouts(),
+                        rx_reorder.late(), rx_reorder.duplicates(), deferred.drops(), tx_data_sent,
+                        st.ampdu_submitted, st.ampdu_acked, st.amsdu_submitted, st.bulk_retry_fail,
+                        st.bulk_rate_fallbacks, tx_busy, tx_peak, tx_overflow, adapter.rx_drops(),
+                        sta ? sta->tx_wait_dropped() : 0ULL, tap.queued_max, tap.drops, tap.failed,
+                        sta ? static_cast<unsigned>(device.station_flow().rate()) : 0u,
+                        sta ? device.station_flow().failures() : 0ULL);
+            // Separate, numeric-only line: the original 23-field flow
+            // record remains readable by older diagnostics.
+            const bool fresh = ba_schedule.known() && ba_schedule.fresh(now_us());
+            std::printf("rtw8922-perf: slide_ready=%llu resync=%llu shm_rx_drop=%u "
+                        "crc=%llu icv=%llu rx_rate=%u tx_rate=%u vht=%llu "
+                        "rx_ba_bytes=%llu tx_ba_bytes=%llu rx_retry=%llu ba_limit=%u "
+                        "preflight=%llu peer_us=%llu full_us=%llu slots_valid=%u slots_here=%u\n",
+                        rx_reorder.slide_released(), rx_reorder.resyncs(), pipe.shm_rx_drops(),
+                        rx_crc, rx_icv, static_cast<unsigned>(rx_ba_last_rate),
+                        static_cast<unsigned>(st.bulk_current_rate), st.bulk_vht_submitted,
+                        rx_ba_bytes, tx_ba_bytes, rx_ba_retries, static_cast<unsigned>(device.awdl_ba_limit()),
+                        preflight, wait.peer_us, wait.full_us, static_cast<unsigned>(fresh),
+                        fresh ? ba_schedule.presentEntries() : 0u);
+            const auto& d = device.awdl_drain().stats;
+            std::printf("rtw8922-tune: rx_mcs_peak=%u m7_bytes=%llu m8_bytes=%llu "
+                        "m8_tx=%llu m8_ack=%llu m8_fail=%llu probes=%llu promoted=%llu "
+                        "backoff=%llu slower=%llu leave_fail=%llu return_fail=%llu "
+                        "middle_fail=%llu unknown_fail=%llu fail_run=%u depth=%u "
+                        "drains=%llu lead_us=%llu he80_rx=%llu he80_retry=%llu\n",
+                        r.cap_peak, r.base_bytes, r.fast_bytes, r.fast_sent, r.fast_acked, r.fast_failed,
+                        r.probes, r.promoted, r.backed_off, r.slower, d.leaving, d.returning, d.interior,
+                        d.unknown, d.max_run, d.peak, d.drains, device.awdl_drain().extra_us(now_us()),
+                        rx_he80, rx_he80_retry);
+            std::printf("rtw8922-queue: early_ba=%llu defer_polls=%llu return_polls=%llu "
+                        "recoveries=%llu recovered=%llu holds=%llu recovery_us=%llu\n",
+                        early_ba, deferred_ba, return_polls, d.recoveries, d.recovered,
+                        recovery_holds, wait.recovery_us);
+            std::fflush(stdout);
+        }
+
+        {
             const auto at = now_us();
             const bool active = burst.active(at, rx_awdl_to_us, tx_data_sent);
             if (!got && !active && wait.reason == rtw89::AwdlWait::Reason::PeerAway &&

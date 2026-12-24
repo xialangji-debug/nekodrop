@@ -3,6 +3,7 @@
 
 #include "airtime.h"
 #include "awdl_schedule.h"
+#include "rx_ba_reorder.h"
 #include "rtw89_txrx.h"
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,14 @@ constexpr bool received_he80(const RxDescInfo& d) {
            ((d.data_rate >> 5) & 7u) < 2 && (d.data_rate & 31u) <= 11;
 }
 
+// RX BA belongs to the AWDL client, not the optional Internet station.
+// The experimental radio attaches to 10ec:8922 only. Leave other backends
+// (and stock builds of this radio) on their original reorder policy.
+inline void configure_awdl_rx(mtk::RxBaReorder& rx) {
+    rx.set_deliver_late(true);
+    rx.set_bounded_window(true);
+}
+
 // Fixed-channel station only. Tag the submission, NOT the later RPQ poll:
 // a complete ring of failures can be reported after the peer has left.
 class AwdlDrain {
@@ -37,6 +46,8 @@ public:
         uint64_t sent = 0;
         uint64_t epoch = 0;
         Phase phase = Phase::Unknown;
+        uint32_t left = UINT32_MAX; // Cached time to a real departure, not just the next EAW.
+        uint64_t opened = 0; // Exact start of this returning EAW only.
     };
     struct Counters {
         uint64_t leaving = 0, returning = 0, interior = 0, unknown = 0;
@@ -53,8 +64,8 @@ public:
         extra_ = until_ = edge_at_ = held_to_ = 0;
     }
 
-    // Keep the shared early/late pause. With no evidence of trouble, the
-    // extra Intel-style host drain costs exactly zero usable airtime.
+    // Keep the shared early/late pause. Reuse the computed slot boundary
+    // for the depth decision instead of another division on every MPDU.
     Slot admit(const awdl_sched::PeerSchedule* s, uint64_t now) {
         using namespace awdl_sched;
         if (!s || !s->known() || !s->fresh(now) || !s->eawUS) {
@@ -75,19 +86,20 @@ public:
         if (s->shouldPause(now)) return {now, epoch_, Phase::Hold};
         uint64_t into = 0;
         const uint32_t entry = s->eawAt(now, &into);
-        if (s->eawUS - into <= kPeerDrainEarlyUS && !s->presentForSend(entry + 1)) {
-            const auto left = s->eawUS - into;
+        const auto left = s->presentForSend(entry + 1) ? UINT32_MAX :
+            static_cast<uint32_t>((std::min)(s->eawUS - into, uint64_t(UINT32_MAX)));
+        if (left <= kPeerDrainEarlyUS) {
             if (now < held_to_) return {now, epoch_, Phase::Hold};
             if (now < until_ && left <= kPeerPauseEarlyUS + extra_) {
                 ++stats.drains;
                 held_to_ = now + left;
                 return {now, epoch_, Phase::Hold};
             }
-            return {now, epoch_, Phase::Leaving};
+            return {now, epoch_, Phase::Leaving, left};
         }
         if (into < kPeerDrainEarlyUS && !s->presentForSend(entry - 1))
-            return {now, epoch_, Phase::Returning};
-        return {now, epoch_, Phase::Interior};
+            return {now, epoch_, Phase::Returning, left, now >= into ? now - into : 0};
+        return {now, epoch_, Phase::Interior, left};
     }
 
     // Only a queued bulk frame blocked by this peer may avoid the 1 ms
@@ -98,8 +110,23 @@ public:
                s->shouldPause(now) && !s->shouldPause(now + wake_us);
     }
 
-    // Borrow the shared Intel depth budget *only* during a local loss
-    // burst. This is an admission cap, not a change to the peer's BA
+    // iwx uses nd_agg_depth before filling the hardware ring. Here ACH0
+    // also carries station traffic, so limit only AWDL refills at a known
+    // departure. Do not cut the middle of a slot or an adjacent home slot.
+    // Use the negotiated cap for a stable 9..12 ms horizon: a draining ring
+    // must not reopen at full depth just because its pending count fell.
+    bool tail_hold(const awdl_sched::PeerSchedule* s, Slot slot,
+                   unsigned pending, unsigned cap) const {
+        if (!s || !pending || !cap || slot.epoch != epoch_ ||
+            (slot.phase != Phase::Leaving && slot.phase != Phase::Interior))
+            return false;
+        if (slot.left == UINT32_MAX || slot.left > nd_drain_us(cap) ||
+            !s->known() || !s->fresh(slot.sent)) return false;
+        return pending >= nd_agg_depth(cap, slot.left, 0, 0);
+    }
+
+    // Use the same budget during a local loss burst away from the edge.
+    // This is an admission cap, not a change to the peer's BA
     // agreement. An expired or refuted schedule never throttles the ring.
     bool pressure_hold(const awdl_sched::PeerSchedule* s, Slot slot,
                        unsigned pending, unsigned cap) const {
@@ -107,7 +134,7 @@ public:
             slot.phase == Phase::Unknown || slot.phase == Phase::Hold ||
             slot.sent < recovery_ || slot.sent - recovery_ >= kRecoveryUS ||
             !s || !s->known() || !s->fresh(slot.sent)) return false;
-        return pending >= nd_agg_depth(cap, s->remainingHereUS(slot.sent), penalty_, 0);
+        return pending >= nd_agg_depth(cap, slot.left, penalty_, 0);
     }
 
     void released(Slot slot, bool ok, bool retry_limit, uint64_t now) {
@@ -205,6 +232,7 @@ public:
         unsigned cap_peak = 0;
         uint64_t base_bytes = 0, fast_bytes = 0, fast_sent = 0, fast_acked = 0, fast_failed = 0;
         uint64_t probes = 0, promoted = 0, backed_off = 0, slower = 0;
+        uint64_t return_sent = 0, return_acked = 0;
     } stats;
 
     void reset() {
@@ -233,15 +261,22 @@ public:
         // Only four unproven MPDUs, even with 60 free descriptors. Require
         // all four reports before testing the rest of the 16-frame window.
         const auto limit = acked_ < kFirst ? kFirst : kProbes;
-        const bool try_fast = base.rate() == kBase && cap_ >= 8 &&
-            slot.phase == AwdlDrain::Phase::Interior &&
+        // A promoted stream need not stay at 7 for the whole 9 ms return
+        // band. First prove the peer is back with four ACKs at 7 in this
+        // exact opening. Never probe at an edge or use last slot's evidence.
+        const bool returning = fast_ && slot.phase == AwdlDrain::Phase::Returning &&
+            slot.opened && slot.opened == return_start_ && slot.epoch == return_epoch_ &&
+            return_clean_ == kFirst && !return_failed_;
+        const bool interior = slot.phase == AwdlDrain::Phase::Interior &&
             (fast_ || (clean_ >= kWarmup && sent_ < limit));
+        const bool try_fast = base.rate() == kBase && cap_ >= 8 && (interior || returning);
         return {epoch_, slot, try_fast ? kFast : base.rate(), size, depth};
     }
 
     void submitted(const Ticket& t) {
         if (t.rate != kFast) return;
         ++stats.fast_sent;
+        if (t.slot.phase == AwdlDrain::Phase::Returning) ++stats.return_sent;
         if (!fast_ && ++sent_ == 1) ++stats.probes;
     }
 
@@ -254,8 +289,25 @@ public:
             (high ? stats.fast_bytes : stats.base_bytes) += t.bytes;
             if (high) ++stats.fast_acked;
         } else if (high) ++stats.fast_failed;
+        const bool returning = t.slot.phase == AwdlDrain::Phase::Returning;
+        if (high && ok && returning) ++stats.return_acked;
         if (!current || t.epoch != epoch_ || ceiling(now) < 8) return high;
-        if (t.slot.phase != AwdlDrain::Phase::Interior) return high;
+        if (returning && fast_) {
+            if (t.slot.opened && now >= t.slot.sent && now - t.slot.opened < awdl_sched::kPeerDrainEarlyUS &&
+                t.slot.opened >= return_start_) {
+                if (return_start_ != t.slot.opened || return_epoch_ != t.slot.epoch) {
+                    return_start_ = t.slot.opened;
+                    return_epoch_ = t.slot.epoch;
+                    return_clean_ = 0;
+                    return_failed_ = false;
+                }
+                if (!ok) return_failed_ = true;
+                else if (!high && return_clean_ < kFirst) ++return_clean_;
+            }
+            if (!high) return false;
+            // Count MCS8 losses in the normal fallback window, including
+            // delayed reports. Do not train the interior pace on a short slot.
+        } else if (t.slot.phase != AwdlDrain::Phase::Interior) return high;
         if (!high) {
             if (fast_ || sent_) return false;
             if (!ok) restart(cooldown_);
@@ -286,7 +338,7 @@ public:
                 return true;
             }
             last_failed_ = !ok;
-            if (!ok) return true;
+            if (!ok || returning) return true;
             sample_.add(t, now);
             if (sample_.count == 512) {
                 // Ignore transient stalls. Two full, busy samples at least
@@ -327,7 +379,8 @@ private:
         ++epoch_;
         clean_ = sent_ = acked_ = slow_ = 0;
         cooldown_ = cooldown;
-        fast_ = last_failed_ = false;
+        fast_ = last_failed_ = return_failed_ = false;
+        return_epoch_ = return_start_ = return_clean_ = 0;
         reference_ = sample_ = {};
     }
     void fallback() {
@@ -340,6 +393,9 @@ private:
 
     uint64_t epoch_ = 1, generation_ = 0, heard_ = 0;
     unsigned clean_ = 0, sent_ = 0, acked_ = 0, slow_ = 0, cooldown_ = 0, penalty_ = 0;
+    uint64_t return_epoch_ = 0, return_start_ = 0;
+    unsigned return_clean_ = 0;
+    bool return_failed_ = false;
     uint8_t cap_ = 0;
     bool fast_ = false, last_failed_ = false;
     awdl::RateLadder feedback_{};

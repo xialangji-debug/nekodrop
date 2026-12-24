@@ -68,9 +68,9 @@ private:
 // Time from a blocked head-of-line decision to the next poll iteration,
 // including useful RX and station work. Not a measure of radio airtime.
 struct AwdlWait {
-    enum class Reason { None, PeerAway, Full, Recovery };
+    enum class Reason { None, PeerAway, Full, Recovery, Tail };
     Reason reason = Reason::None;
-    uint64_t since = 0, peer_us = 0, full_us = 0, recovery_us = 0;
+    uint64_t since = 0, peer_us = 0, full_us = 0, recovery_us = 0, tail_us = 0;
 
     void block(Reason why, uint64_t now) {
         reason = why;
@@ -81,9 +81,31 @@ struct AwdlWait {
             if (reason == Reason::PeerAway) peer_us += now - since;
             if (reason == Reason::Full) full_us += now - since;
             if (reason == Reason::Recovery) recovery_us += now - since;
+            if (reason == Reason::Tail) tail_us += now - since;
         }
         reason = Reason::None;
     }
+};
+
+// Short transfers can end and return the radio before the next 5 s
+// report. Flush one numeric sample after a quiet spell, without emitting
+// extra radio heartbeats or using discovery traffic to renew this timer.
+class AwdlSamples {
+public:
+    bool due(uint64_t now, uint64_t rx, uint64_t tx, uint64_t acked, bool periodic) {
+        if (rx != rx_ || tx != tx_ || acked != acked_) {
+            rx_ = rx;
+            tx_ = tx;
+            acked_ = acked;
+            quiet_at_ = now + 350000;
+        }
+        if (!periodic && (!quiet_at_ || now < quiet_at_ || now < next_)) return false;
+        quiet_at_ = 0;
+        next_ = now + 750000;
+        return true;
+    }
+private:
+    uint64_t rx_ = 0, tx_ = 0, acked_ = 0, quiet_at_ = 0, next_ = 0;
 };
 
 // As in mtk_main, yield briefly between bursts instead of taking a 1 ms

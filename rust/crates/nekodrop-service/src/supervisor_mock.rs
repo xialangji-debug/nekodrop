@@ -1248,10 +1248,14 @@ mod rtw8922_tests {
                 s.dispatch(1, &json!({"do":"high-throughput","on":on}), now);
                 let marker = if on { "rtw8922-sta: he-request" } else { "rtw8922-sta: vht-request" };
                 assert!(s.lock().rt.notes.iter().any(|n| n == marker));
-                assert_eq!(s.lock().rt.fixed.he80_request, Some(on));
+                assert_eq!(s.lock().rt.fixed.he80_request.map(|req| req.enable), Some(on));
+                assert_eq!(s.snapshot()["he80Pending"], on);
+                assert_eq!(s.snapshot()["he80Status"], "waiting");
                 s.tick(now);
                 assert!(!s.lock().awdl_attached);
                 assert_eq!(s.snapshot()["highThroughput"], on);
+                assert_eq!(s.snapshot()["he80Status"], "starting");
+                assert!(s.snapshot()["he80Pending"].is_null());
                 assert!(!s.lock().config.high_throughput);
                 assert!(!s.lock().launch_config().station_wifi6);
                 h.line("client gone");
@@ -1261,6 +1265,14 @@ mod rtw8922_tests {
                 assert!(s.lock().rt.fixed.awdl == Repair::Available);
                 assert!(s.lock().rt.fixed.attach_by.is_none());
                 assert_eq!(s.snapshot()["wifi"], "connected");
+                let active = if on { "advertised" } else { "ready" };
+                assert_eq!(s.snapshot()["he80Status"], active);
+                h.line("other: rtw8922-he80: rx-observed");
+                s.tick(now + sec(2));
+                assert_eq!(s.snapshot()["he80Status"], active);
+                h.line("rtw8922-he80: rx-observed");
+                s.tick(now + sec(3));
+                assert_eq!(s.snapshot()["he80Status"], if on { "observed" } else { "ready" });
             }
             h.ordered(&["radio", "awdld", "stop-awdl", "awdld -H", "awdld", "stop-awdl", "awdld"]);
             let m = h.state();
@@ -1285,6 +1297,42 @@ mod rtw8922_tests {
         assert!(!s.lock().rt.he);
         assert_eq!(s.snapshot()["wifi"], "connected");
         assert!(!h.state().ops.iter().any(|v| v == "stop-awdl" || v == "awdld -H"));
+    }
+
+    #[test]
+    fn fixed_he80_only_waits_for_previous_traffic_not_a_new_transfer() {
+        for reason in ["quiet", "data", "offer", "deadline", "detached"] {
+            let (s, h, t) = menu(44);
+            select(&s, &h, t, 44);
+            h.line("rtw8922-he80: rx-ready");
+            s.tick(t + sec(21));
+            s.lock().last_data = t + sec(21);
+            s.dispatch(1, &json!({"do":"high-throughput","on":true}), t + sec(22));
+            s.tick(t + sec(22));
+            s.dispatch(1, &json!({"do":"touch"}), t + sec(23));
+            assert_eq!(s.snapshot()["he80Status"], "waiting");
+            assert_eq!(s.snapshot()["highThroughput"], false);
+            assert!(!h.state().ops.iter().any(|op| op == "stop-awdl"));
+            match reason {
+                "data" => s.lock().last_data = t + sec(24),
+                "offer" => { s.dispatch(1, &json!({"do":"touch","airTransfer":true}), t + sec(24)); }
+                "detached" => h.line("client gone"),
+                _ => {}
+            }
+            if reason != "deadline" { s.tick(t + sec(25)); }
+            assert!(!h.state().ops.iter().any(|op| op == "stop-awdl"));
+            s.tick(t + sec(if reason == "deadline" { 32 } else { 26 }));
+            assert!(s.snapshot()["he80Pending"].is_null());
+            assert_eq!(s.snapshot()["highThroughput"], reason == "quiet", "{reason}");
+            if reason == "quiet" {
+                assert_eq!(s.snapshot()["he80Status"], "starting");
+                assert_eq!(h.state().ops.iter().filter(|op| *op == "awdld -H").count(), 1);
+            } else {
+                assert_eq!(s.snapshot()["he80Status"], "cancelled", "{reason}");
+                assert!(!h.state().ops.iter().any(|op| op == "stop-awdl" || op == "awdld -H"));
+            }
+            assert_eq!(s.snapshot()["wifi"], "connected");
+        }
     }
 
     #[test]
@@ -1325,6 +1373,12 @@ mod rtw8922_tests {
                 assert!(s.lock().awdl_attached);
                 assert_eq!(h.state().ops.iter().filter(|v| *v == "awdld -H").count(), 1);
             }
+            let expected = match failure {
+                "busy" => "waiting",
+                "unsupported" => "unavailable",
+                _ => "fallback",
+            };
+            assert_eq!(s.snapshot()["he80Status"], expected, "{failure}");
             assert_eq!(h.state().ops.iter().filter(|v| *v == "radio").count(), 1);
         }
     }

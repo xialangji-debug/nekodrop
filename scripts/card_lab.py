@@ -179,9 +179,12 @@ FIXED_MARKERS = {
     "association-timeout", "unsupported", "other-fault", "resume", "handback",
     "native-ready", "resume-confirmed", "resume-timeout", "resume-cancelled",
     "he-start", "vht-start", "phy-attached", "he-unavailable", "he-fallback",
-    "phy-busy", "phy-stop-failed", "he-request", "vht-request", "phy-not-ready", "phy-unchanged",
+    "phy-busy", "phy-cancelled", "phy-stop-failed", "he-request", "vht-request", "phy-not-ready", "phy-unchanged",
 }
-FIXED_LINE = re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?rtw8922-sta: ([a-z-]+)")
+# Local service timestamps or the desktop's unix_ms observation time.
+STAMP = r"(?:(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}|[0-9]{13}) )?"
+FIXED_LINE = re.compile(STAMP + r"rtw8922-sta: ([a-z-]+)")
+LINK_KEYS = "station channel width tail_holds tail_us return_m8 return_ack".split()
 FLOW_KEYS = (
     "rx_data rx_ba reordered gaps late duplicates deferred_drop tx_data ampdu acked amsdu "
     "retry_fail rate_down tx_busy tx_peak tx_drop sta_rx_drop sta_tx_drop tap_peak tap_drop "
@@ -201,10 +204,11 @@ QUEUE_KEYS = "early_ba defer_polls return_polls recoveries recovered holds recov
 
 
 def counter_line(kind, keys):
-    return re.compile(r"(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )?(?:radio: )?rtw8922-" +
+    return re.compile(STAMP + r"(?:radio: )?rtw8922-" +
                       kind + ": " + " ".join(key + r"=([0-9]{1,20})" for key in keys))
 
 
+LINK_LINE = counter_line("link", LINK_KEYS)
 FLOW_LINE = counter_line("flow", FLOW_KEYS)
 PERF_LINE = counter_line("perf", PERF_KEYS)
 TUNE_LINE = counter_line("tune", TUNE_KEYS)
@@ -212,28 +216,49 @@ QUEUE_LINE = counter_line("queue", QUEUE_KEYS)
 
 
 def progress(path):
-    station_active = False
+    counters_active = False
     handback = False
     # Never echo raw log lines, credentials, network names or local paths.
     state = {"firmware_alive":False, "channel":None, "awdl_rx":False}
+    def clear_counters():
+        for group in ("link", "flow", "perf", "tune", "queue"):
+            state.pop("rtw8922_" + group, None)
+
     with path.open(encoding="utf-8-sig", errors="replace") as lines:
         for line in lines:
             marker = FIXED_LINE.fullmatch(line.rstrip("\r\n"))
             if marker and marker[1] in FIXED_MARKERS:
                 if marker[1] == "start":
-                    state.pop("rtw8922_flow", None)
-                    state.pop("rtw8922_perf", None)
-                    state.pop("rtw8922_tune", None)
-                    state.pop("rtw8922_queue", None)
-                    station_active = True
+                    clear_counters()
+                    counters_active = True
                     handback = False
                     state.update(firmware_alive=False, channel=None, awdl_rx=False, rtw8922_sta=[])
                 elif marker[1] == "handback":
-                    station_active = False
+                    counters_active = False
                     handback = True
                 events = state.setdefault("rtw8922_sta", [])
                 events.append(marker[1])
                 del events[:-16]
+                continue
+            if "rtw8922-link:" in line:
+                # Each new-format block identifies its own data path. Never
+                # carry a previous mode's samples into a partial new block.
+                counters_active = False
+                sample = LINK_LINE.fullmatch(line.rstrip("\r\n"))
+                if not sample:
+                    continue
+                values = [int(x) for x in sample.groups()]
+                station, channel, width = values[:3]
+                if (station > 1 or channel > 233 or width not in (0, 20, 40, 80)
+                        or max(values) >= 1 << 64 or (station and handback)):
+                    continue
+                clear_counters()
+                counters_active = True
+                if not station:
+                    handback = False
+                    state.pop("rtw8922_sta", None)
+                state["rtw8922_link"] = dict(zip(LINK_KEYS, values))
+                state["channel"] = channel or None
                 continue
             if ("rtw8922-flow:" in line or "rtw8922-perf:" in line or
                     "rtw8922-tune:" in line or "rtw8922-queue:" in line):
@@ -246,7 +271,7 @@ def progress(path):
                 else:
                     key, pattern, fields = "rtw8922_perf", PERF_LINE, PERF_KEYS
                 sample = pattern.fullmatch(line.rstrip("\r\n"))
-                if station_active and sample:
+                if counters_active and sample:
                     values = [int(x) for x in sample.groups()]
                     if max(values) < 1 << 64:
                         state[key] = dict(zip(fields, values))

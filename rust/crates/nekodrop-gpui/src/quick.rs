@@ -156,7 +156,7 @@ impl Ui {
                 .child(txt(16., y + 48., 226., L::t("lan.noAir"), 12., SUB));
             y += 96.;
         } else {
-        let mode = wifi["mode"]
+        let mode = network::selected_mode(wifi)
             .as_str()
             .unwrap_or(if self.demo { "concurrent" } else { "off" });
         for (i, (key, label)) in [

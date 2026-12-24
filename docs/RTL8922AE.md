@@ -30,6 +30,15 @@ experimental engine and radio together. This is not a signed release.
 
 ### Sleep and mode changes
 
+While the opt-in RTL8922AE desktop is handling an AirDrop offer, upload
+or download, a mode change from Settings, the quick menu or the tray is
+queued in that client. The selected mode is marked as pending, not saved by
+the service yet. The last selection wins; reselect the active mode to cancel.
+After all AirDrop work is quiet for one second, send it once. Closing the
+client, losing the service or changing the radio profile invalidates the
+queue. This does not block recovery, explicit exit or direct service commands.
+Save other settings that can relaunch the adapter separately when idle.
+
 When switching out of an active On-Demand session, wait for Windows to restore Wi-Fi
 before reading the native link. On wake, **always** return the card first. A healthy
 channel 44 session (working gateway and attached AWDL, no pending repair) can resume
@@ -53,11 +62,12 @@ not proof of Internet access.
 ### Data path and verification
 
 With a station active, publish AWDL RX and handle Block Ack before doing TAP work.
-Use the shared single FIFO TAP writer, MediaTek's once-only late delivery for skipped
-RX sequence numbers, and a 5 ms yield window after AWDL data progress. Ambient
+Use the shared single FIFO TAP writer. Both modes in the experimental build use
+MediaTek's once-only late delivery for skipped RX sequence numbers, and a 5 ms
+yield window after AWDL data progress. Ambient
 traffic cannot renew it. AWDL keeps the negotiated Block Ack window (up to 60
 in flight), peer capability checks, A-MSDU pairing and report-driven rate ladder.
-Only with the station active, sliding the RX window immediately drains the
+In both modes, sliding the RX window immediately drains the
 newly contiguous prefix, just like a BAR. Each buffered MPDU keeps its own
 arrival time. The shared RX policy waits 40 ms, or 20 ms when a window
 of at least eight is 75% full. The bounded scan uses the same pressure
@@ -72,18 +82,34 @@ backpressure hooks, with at most eight station data reports outstanding. Only la
 protected unicast station data can step from 6 to 12 to 24 Mb/s on clean reports.
 The station does not negotiate its own Block Ack or enable HE.
 
-Use `dev.ps1 status` on a single-run service log locally. The `rtw8922_sta` field
+Use **Export diagnostics** in the native client. No administrator access
+or service log file is needed. The RTL8922AE section retains at most 384
+observations in memory while that client is running. It reconstructs only
+known lifecycle labels, link state and full numeric groups from the existing
+service pipe. Times are client observations (unix_ms), not packet timestamps.
+The other sections of the report are unchanged: review it before sharing.
+
+The `rtw8922-link` header identifies station=0 (no infrastructure station)
+or station=1, channel and width. Count tail_holds and tail_us separately from
+pressure recovery and peer-away waits. return_m8 and return_ack are the
+promoted MCS 8 subset sent and ACKed in returning slots. A new block resets
+the reader's sample set so a previous mode's counters cannot fill missing
+groups. A short transfer can emit one extra sample after 350 ms without BA
+progress; extra reports are rate limited and do not add radio heartbeats.
+
+Use `dev.ps1 status` locally on the export or a single-run service log.
+The `rtw8922_sta` field
 lists only known event tags; `handback` means that return was requested, not that
 Windows has reconnected. `resume-confirmed` means gateway + AWDL attachment, not
 Internet access or a file transfer. `rtw8922_flow` is the last complete numeric
-sample from the current launch (cumulative every 5 s). Compare deltas for RX BA,
+sample from the current block (cumulative by launch, normally every 5 s). Compare deltas for RX BA,
 reordering timeouts (`gaps`), late frames, A-MPDU submission/ACK, retries, queue
 pressure and drops. Peaks are high-water marks; `sta_rate` is an OFDM hardware
 rate code. These are **not** MB/s. Verify ordinary routing and time a large file
 twice each way with the same phone, AP, channel, width and mode. Check hashes,
 then sleep/wake and repeat. Do not publish raw logs.
 
-The optional companion sample `rtw8922_perf` uses the same five-second cadence.
+The optional companion sample `rtw8922_perf` uses the same cadence.
 Take differences of cumulative counters only within one launch:
 
 - `slide_ready` counts frames immediately released from a new head, `resync`
@@ -101,9 +127,11 @@ Take differences of cumulative counters only within one launch:
   peer's advertised window. `slots_here` counts advertised entries out of 16
   only when `slots_valid=1`; it is not measured dwell time.
 
-### Concurrent throughput controls
+### Experimental throughput controls
 
-Only on the experimental fixed 80 MHz station, on 44 or 149:
+The first-batch detector, preflight and wake hint apply to both modes.
+The MCS 8 overlay, tail depth limit, pressure recovery and HE80 session
+switch below apply only to the fixed 80 MHz station on 44 or 149:
 
 - **Windows → peer.** The normal Intel-style ladder still stops at VHT MCS 7.
   Only aggregate AWDL data can try the shared MCS 8 step. A fresh VHT RX map
@@ -115,6 +143,10 @@ Only on the experimental fixed 80 MHz station, on 44 or 149:
   Repeated failed trials extend cooldown from 2048 to at most 32768 MCS 7
   ACKs. Performance feedback compares queue service, not file
   throughput. No new rate for station data, single frames or short replies.
+  After a return, a previously promoted stream can resume 8 within the
+  opening only after four confirmed MCS 7 frames in that same opening.
+  A failure closes this shortcut for that opening. No initial probing at
+  an edge; late reports cannot qualify a different opening.
 - **First batch.** Seed the existing bulk detector before sending the first
   payload. After six submitted payloads, stop draining the batch, publish
   descriptors and poll for RX before requesting Block Ack. A known-away
@@ -122,7 +154,11 @@ Only on the experimental fixed 80 MHz station, on 44 or 149:
   450 ms. As before, the request timer starts when the request is built.
   Never advance a sequence or dequeue a payload that has not been submitted.
 - **Peer schedule.** Keep the usual pause 6 ms before departure and 2.5 ms
-  after return. Only a cluster of at least three retry-limit failures on
+  after return. At a known departure use the shared Intel/MediaTek airtime
+  budget for refills. With a 60-frame window the host stops refilling
+  above depths 6, 2 and 1 at 12, below 11 and below 7 ms remaining,
+  respectively. The station and adjacent home slots are not capped.
+  Only a cluster of at least three retry-limit failures on
   frames submitted within one departure band can add 1–3 ms of early drain.
   It expires after two seconds without further evidence. Do not infer the
   submission phase from when the card reports a failure. With bulk data
@@ -143,8 +179,13 @@ Only on the experimental fixed 80 MHz station, on 44 or 149:
   radio's readiness and awdld support first. A failed HE start or attachment
   falls back to VHT; the usual one-shot repair/handback policy still applies.
   Turn the same option off if a transfer stalls. A new radio session,
-  including a wake/resume, starts with this option off. Save after at least
-  five seconds without data. The service logs he-request or vht-request
+  including a wake/resume, starts with this option off. A request made
+  just after a transfer waits for five seconds without data (ten-second
+  deadline). A new offer, transfer, loss of readiness or cancellation
+  invalidates it. The hardware page distinguishes pending, child startup,
+  advertisement, actual HE80 BA reception in this attachment and fallback.
+  An advertised capability is not evidence of HE80 frames. The service
+  logs he-request or vht-request
   separately from phy-not-ready, phy-unchanged, phy-busy, he-start,
   phy-attached or he-fallback. A request is not an activation.
 

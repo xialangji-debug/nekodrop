@@ -16,6 +16,26 @@ const CHANNELS: [u64; 4] = [0, 6, 44, 149];
 mod tests {
     use super::{json, Options, CHANNELS, FLAGS};
     #[test]
+    fn he80_pending_is_cancellable_and_never_reported_as_rx() {
+        let mut f = json!({"fixedStation":true,"effectiveMode":"concurrent",
+            "supportedOptions":["highThroughput"],"highThroughput":false,
+            "he80Pending":true,"he80Status":"waiting"});
+        let index = FLAGS.iter().position(|v| v.0 == "highThroughput").unwrap();
+        assert!(super::current(&f, index));
+        let mut form = Options::default();
+        form.flags[index] = Some(false);
+        assert_eq!(form.commands(&f).unwrap(), [json!({"do":"high-throughput","on":false})]);
+        let mut labels = std::collections::HashSet::new();
+        for status in ["ready","waiting","starting","advertised","observed","fallback",
+                       "failed","unavailable","cancelled","inactive"] {
+            f["he80Status"] = json!(status);
+            assert!(labels.insert(super::flag_hint(&f, "rtw8922He80")));
+        }
+        f["fixedStation"] = json!(false);
+        assert!(!super::current(&f, index));
+    }
+
+    #[test]
     fn fixed_he80_uses_the_standard_command_with_a_scoped_description() {
         let mut frame = json!({"fixedStation":true,"effectiveMode":"concurrent",
             "supportedOptions":["highThroughput"],"highThroughput":false});
@@ -154,7 +174,33 @@ fn supported(frame: &Value, key: &str) -> bool {
             .is_none_or(|list| list.iter().any(|v| v == key))
 }
 fn current(frame: &Value, i: usize) -> bool {
+    if FLAGS[i].0 == "highThroughput" && fixed_session(frame) {
+        // Show the requested value while waiting so a second click can
+        // cancel. highThroughput itself always describes the child, not intent.
+        if let Some(value) = frame["he80Pending"].as_bool() {
+            return value;
+        }
+    }
     frame[FLAGS[i].0] == true
+}
+
+fn flag_hint(frame: &Value, label: &str) -> String {
+    if label == "rtw8922He80" && fixed_session(frame) {
+        let key = match frame["he80Status"].as_str() {
+            Some("inactive") => "set.rtw8922He80.inactive",
+            Some("waiting") => "set.rtw8922He80.waiting",
+            Some("starting") => "set.rtw8922He80.starting",
+            Some("advertised") => "set.rtw8922He80.advertised",
+            Some("observed") => "set.rtw8922He80.observed",
+            Some("fallback") => "set.rtw8922He80.fallback",
+            Some("unavailable") => "set.rtw8922He80.unavailable",
+            Some("failed") => "set.rtw8922He80.failed",
+            Some("cancelled") => "set.rtw8922He80.cancelled",
+            _ => "set.rtw8922He80.short",
+        };
+        return L::t(key);
+    }
+    L::t(&format!("set.{label}.short"))
 }
 fn fixed_session(frame: &Value) -> bool {
     frame["fixedStation"] == true && frame["effectiveMode"] == "concurrent"
@@ -613,7 +659,7 @@ impl Ui {
             let enabled = supported(frame, key);
             let label = flag_label(frame, key);
             let title = L::t(&format!("set.{label}"));
-            let hint = forms::wrap_hint(cx, L::t(&format!("set.{label}.short")), 432.);
+            let hint = forms::wrap_hint(cx, flag_hint(frame, label), 432.);
             let lines = wrapped_height(cx, &hint, 432., 12.).max(17.) * 16. / 17.;
             let height = lines + 24.;
             let on = options.flags[i].unwrap_or_else(|| current(frame, i));

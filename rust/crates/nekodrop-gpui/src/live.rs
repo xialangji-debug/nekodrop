@@ -19,6 +19,8 @@ mod accounts;
 mod experiments;
 pub(super) mod race;
 mod options;
+mod radio_trace;
+mod rtl8922;
 pub(super) mod mcp;
 mod plugins {
     include!("../../nekodrop-desktop/src/desktop/plugins_shared.rs");
@@ -952,6 +954,9 @@ async fn run(
     let mut mtav1_hold = false;
     let mut requests = tokio::task::JoinSet::new();
     let mut recent = TransferTrace::default();
+    let mut mode_queue = rtl8922::ModeQueue::default();
+    let mut radio_trace = radio_trace::RadioTrace::default();
+    radio_trace.state(&s.wifi);
     let mut engine_log = EngineLog::open(
         cfg!(not(test)).then(|| d.core.paths().settings.with_file_name("engine.log")),
     );
@@ -1013,6 +1018,7 @@ async fn run(
                };
         if let Input::Frame(Ok(v)) = &input {
             recent.record(v);
+            radio_trace.record(v);
             engine_log.record(v);
             if s.mcp.enabled{access.observe(v);}
         }
@@ -1099,6 +1105,9 @@ async fn run(
                             if !tr.finished() && crate::hardware::changes_fixed_he80(&s.wifi, commands) {
                                 return Err(L::t("set.rtw8922He80.busy"));
                             }
+                            if tr.has_air_work() && rtl8922::conflicts(&s.wifi, commands) {
+                                return Err(L::t("mode.rtw8922.busy"));
+                            }
                             for command in commands {
                                 if command["do"]=="experiment-transfer"{
                                     access.experiment(&d,&s.wifi,command,!tr.finished()).map_err(|_|L::t("mcp.invalid"))?;
@@ -1107,6 +1116,7 @@ async fn run(
                                 #[cfg(test)]
                                 if fixture.is_some(){println!("QA hardware {command}");continue;}
                                 let link=d.core.service_link().filter(|v|v.is_connected()).ok_or_else(|| L::t("status.noService"))?;
+                                if mode_queue.defer(&s.wifi, command, tr.has_air_work()) { continue }
                                 if !link.try_send_command(command.clone()){return Err(L::t("mode.notSent"))}
                             }
                             Ok(Value::Null)
@@ -1365,7 +1375,7 @@ async fn run(
                     }
                     Action::Report => {
                         let status = d.core.status();
-                        let trace = format!("{}{}", station_note(&s.wifi), recent.report());
+                        let trace = format!("{}{}{}", station_note(&s.wifi), recent.report(), radio_trace.report());
                         let xiaomi = settings.xiaomi_share_on;
                         let discoverable = settings.discoverable;
                         let receive_mode = settings.receive.clone();
@@ -1451,7 +1461,9 @@ async fn run(
                         } else if !d
                             .core
                             .service_link()
-                            .is_some_and(|l| l.is_connected() && l.try_send_command(v))
+                            .is_some_and(|l| l.is_connected() && (
+                                mode_queue.defer(&s.wifi, &v, tr.has_air_work()) || l.try_send_command(v)
+                            ))
                         {
                             s.error = L::t("status.noService")
                         }
@@ -1568,7 +1580,7 @@ async fn run(
                         if v["protocol"] == "airdrop" && (v["data"]["event"] == "asked"
                             || v["data"]["event"] == "send" && v["data"]["state"] == "asking")
                         {
-                            if let Some(link) = d.core.service_link() { link.touch().await; }
+                            if let Some(link) = d.core.service_link() { link.touch_transfer().await; }
                         }
                         if race.active() {
                             if let Err(e)=race.observe(&d,&mut s,&tr,&v,&race_tx){race.fail(&d,&mut s,e);}
@@ -1712,11 +1724,23 @@ async fn run(
                         let raw = rx.borrow_and_update().clone().unwrap_or_default();
                         if s.wifi != raw {
                             s.wifi = raw;
+                            radio_trace.state(&s.wifi);
                             if race.mode_changed(&s) {
                                 race.fail(&d, &mut s, "网络模式发生变化，请重跑".into());
                             }
                             dirty = true;
                         }
+                    }
+                }
+                if mode_queue.target().is_some() {
+                    let link = d.core.service_link().filter(|v| v.is_connected());
+                    if let Some(pending) = mode_queue.poll(
+                        &s.wifi, link.is_some(), tr.has_air_work(), std::time::Instant::now(),
+                    ) {
+                        if !pending.is_ok_and(|cmd| link.is_some_and(|v| v.try_send_command(cmd))) {
+                            s.error = L::t("mode.notSent");
+                        }
+                        dirty = true;
                     }
                 }
                 if counter % 50 == 1 || dirty && s.wifi["wifi"] != "connected" {
@@ -1871,7 +1895,11 @@ async fn run(
                         s.mcp.saved=access.buffers.saved();
                         s.mcp.trial=access.buffers.active();
                     }
-                    *out.lock().unwrap() = s.clone();
+                    let mut published = s.clone();
+                    if let Some(target) = mode_queue.target() {
+                        published.wifi["deferredMode"] = json!(target);
+                    }
+                    *out.lock().unwrap() = published;
                     dirty = false
                 }
             }
@@ -1895,7 +1923,7 @@ async fn run(
                     mtav1_hold = mtav1_busy;
                 }
                 if air != air_active {
-                    if air { link.touch().await; }
+                    if air { link.touch_transfer().await; }
                     else if tr.finished() { link.transfer_done().await; }
                 }
             }

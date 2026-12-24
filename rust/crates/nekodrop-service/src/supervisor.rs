@@ -194,6 +194,15 @@ impl Repair {
     }
 }
 
+// Never persist an HE trial. Wait out only the last few seconds of the
+// previous transfer and invalidate the request at the first new offer/data.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FixedPhyRequest {
+    enable: bool,
+    since: Instant,
+    last_data: Instant,
+}
+
 #[derive(Default)]
 struct FixedLink {
     gateway: Repair,
@@ -202,7 +211,9 @@ struct FixedLink {
     verify_resume_by: Option<Instant>,
     // Set by the running radio, not by another adapter's saved preferences.
     he80_ready: bool,
-    he80_request: Option<bool>,
+    he80_request: Option<FixedPhyRequest>,
+    he80_observed: bool,
+    phy_outcome: Option<&'static str>,
     attach_by: Option<Instant>,
 }
 
@@ -427,6 +438,7 @@ impl SupervisorInner {
     }
     fn queue(&mut self, w: Work) {
         self.rt.epoch += 1;
+        self.rt.fixed.he80_request = None;
         self.rt.pending = Some(w);
         self.mode_changing = true;
         self.rt.stopping = w == Work::Return;
@@ -439,6 +451,36 @@ impl SupervisorInner {
         self.active_profile.as_ref().is_some_and(|p| p.requires_fixed_station())
             && self.effective_mode() == NetMode::Concurrent
     }
+    fn fixed_he80_status(&self) -> &'static str {
+        if !self.fixed_station_active() || !self.rt.wanted || self.rt.pending.is_some() {
+            return "inactive";
+        }
+        if self.rt.fixed.he80_request.is_some() {
+            return "waiting";
+        }
+        if self.rt.fixed.attach_by.is_some() {
+            return "starting";
+        }
+        if let Some(status) = self.rt.fixed.phy_outcome {
+            return status;
+        }
+        if !self.fixed_he80_ready() {
+            return "inactive";
+        }
+        match (self.rt.he, self.rt.fixed.he80_observed) {
+            (false, _) => "ready",
+            (true, false) => "advertised",
+            (true, true) => "observed",
+        }
+    }
+
+    fn cancel_fixed_phy(&mut self) {
+        if self.rt.fixed.he80_request.take().is_some() {
+            self.rt.fixed.phy_outcome = Some("cancelled");
+            self.note("rtw8922-sta: phy-cancelled");
+        }
+    }
+
     fn fixed_he80_ready(&self) -> bool {
         self.fixed_concurrent() && self.fixed_station_active() && self.rt.fixed.he80_ready
             && matches!(self.channel, 44 | 149) && self.effective_pin() == self.channel
@@ -723,6 +765,12 @@ impl SupervisorInner {
         if self.active_profile.as_ref().is_some_and(|p| p.requires_fixed_station()) {
             frame["fixedStation"] = json!(true);
             frame["stationRestorePending"] = json!(self.rt.reentry.is_some());
+            if self.fixed_concurrent() {
+                frame["he80Status"] = json!(self.fixed_he80_status());
+                if let Some(pending) = self.rt.fixed.he80_request {
+                    frame["he80Pending"] = json!(pending.enable);
+                }
+            }
         }
         frame
     }
@@ -969,15 +1017,24 @@ impl Supervisor {
                     // receiving HE. Never log the command or its contents.
                     s.note(if value { "rtw8922-sta: he-request" } else { "rtw8922-sta: vht-request" });
                     if !s.fixed_he80_ready() {
+                        s.cancel_fixed_phy();
                         s.note("rtw8922-sta: phy-not-ready");
                     } else if value == s.rt.he {
                         s.rt.fixed.he80_request = None;
+                        s.rt.fixed.phy_outcome = None;
                         s.note("rtw8922-sta: phy-unchanged");
                     } else {
-                        s.rt.fixed.he80_request = Some(value);
+                        s.rt.fixed.phy_outcome = None;
+                        s.rt.fixed.he80_request = Some(FixedPhyRequest {
+                            enable: value,
+                            since: now,
+                            last_data: s.last_data,
+                        });
+                        if now.saturating_duration_since(s.last_data) < Duration::from_secs(5) {
+                            s.note("rtw8922-sta: phy-busy");
+                        }
                     }
                 }
-                return replies;
             }
             "radio-profile" if s.fixed_concurrent() => return replies,
             "radio-profile" => {
@@ -1109,7 +1166,13 @@ impl Supervisor {
             "touch" => {
                 s.last_use = now;
                 s.rt.quick = None;
-                return replies;
+                // A panel heartbeat is not a file offer. An actual transfer
+                // must win even if the next radio sample has not arrived.
+                if cmd["airTransfer"] == true && s.rt.fixed.he80_request.is_some() {
+                    s.cancel_fixed_phy();
+                } else {
+                    return replies;
+                }
             }
             "transfer-done" => {
                 if s.effective_mode() == NetMode::OnDemand

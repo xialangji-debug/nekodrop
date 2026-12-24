@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // No device, network profile, TAP driver or real network is used here.
 #include "rtw_station.h"
-#include "rx_ba_reorder.h"
+#include "rtw_station_awdl.h"
 #include "wifi_sta.h"
 #include <algorithm>
 #include <iostream>
@@ -355,6 +355,18 @@ void protected_data() {
     d.sta_leave();
 }
 void receive_burst() {
+    rtw89::AwdlSamples samples;
+    CHECK(!samples.due(1,0,0,0,false));
+    CHECK(!samples.due(100,1,10,0,false));
+    CHECK(!samples.due(110,1,10,1,false));
+    CHECK(!samples.due(350109,1,10,1,false));
+    CHECK(samples.due(350110,1,10,1,false));
+    CHECK(!samples.due(350120,2,10,1,false));
+    CHECK(!samples.due(700120,2,10,1,false));
+    CHECK(samples.due(1100110,2,10,1,false));
+    CHECK(!samples.due(3000000,2,10,1,false));
+    CHECK(samples.due(5000000,2,20,2,true));
+    CHECK(!samples.due(5800000,2,20,2,false));
     rtw89::AwdlBurst burst;
     CHECK(!burst.active(100,0,0));
     CHECK(burst.active(110,0,1)); // TX-only poll is not idle
@@ -362,11 +374,11 @@ void receive_burst() {
     CHECK(burst.active(5200,1,1) && !burst.active(10200,1,1));
 
     mtk::RxBaReorder reorder;
-    reorder.set_deliver_late(true);
-    reorder.set_bounded_window(true);
+    rtw89::configure_awdl_rx(reorder);
     std::vector<unsigned> delivered;
+    uint8_t rx_channel = 44;
     const auto emit = [&](const uint8_t* f, size_t n, uint8_t ch, int8_t dbm) {
-        CHECK(n == 1500 && ch == 44 && dbm == -45);
+        CHECK(n == 1500 && ch == rx_channel && dbm == -45);
         delivered.push_back((f[22] | f[23] << 8) >> 4);
     };
     auto qos = header(0x88,0,awdl_mac,phone,rtw89::kAwdlBssid);
@@ -374,7 +386,7 @@ void receive_burst() {
     const auto feed = [&](unsigned seq, uint64_t now) {
         qos[22] = static_cast<uint8_t>(seq << 4);
         qos[23] = static_cast<uint8_t>(seq >> 4);
-        return reorder.process(qos.data(),qos.size(),44,-45,now,emit);
+        return reorder.process(qos.data(),qos.size(),rx_channel,-45,now,emit);
     };
     reorder.on_addba(phone.data(),0,4094,64,1,emit);
     CHECK(feed(4094,10) && feed(0,20)); // 4095 missing across wrap
@@ -470,7 +482,7 @@ void receive_burst() {
     reorder.on_delba(phone.data(),0,emit);
 
     // Replay the same 16 synthetic 64-MPDU windows with and without the
-    // concurrent late-delivery policy. One retransmission per window arrives
+    // shared late-delivery policy. One retransmission per window arrives
     // after the reorder deadline, then arrives again as a duplicate.
     for (const bool late : {false,true}) {
         delivered.clear();
@@ -490,6 +502,21 @@ void receive_burst() {
             for (unsigned i=0; i<1024; ++i) CHECK(delivered[i] == i);
         }
         reorder.on_delba(phone.data(),0,emit);
+    }
+
+    // A missing head plus the first frame just past the BA window used to
+    // discard a received MPDU on demand. Include wrap and a repeated retry.
+    for (uint8_t ch : std::array<uint8_t,2>{149,44}) {
+        rx_channel = ch;
+        delivered.clear();
+        rtw89::configure_awdl_rx(reorder);
+        reorder.on_addba(phone.data(),0,4095,64,7000000,emit);
+        for (unsigned i=0; i<64; ++i) CHECK(feed(i,7000001+i));
+        CHECK(delivered.size() == 64);
+        CHECK(feed(4095,7005000) && feed(4095,7005010));
+        reorder.on_delba(phone.data(),0,emit);
+        CHECK(delivered.size() == 65 && delivered.back() == 4095);
+        for (unsigned i=0; i<64; ++i) CHECK(delivered[i] == i);
     }
 }
 
@@ -520,7 +547,9 @@ void aggregate_pressure() {
     wait.polled(490);
     wait.block(AwdlWait::Reason::Recovery,600);
     wait.polled(620);
-    CHECK(wait.peer_us == 80 && wait.full_us == 40 && wait.recovery_us == 20);
+    wait.block(AwdlWait::Reason::Tail,650);
+    wait.polled(680);
+    CHECK(wait.peer_us == 80 && wait.full_us == 40 && wait.recovery_us == 20 && wait.tail_us == 30);
 }
 
 void station_window() {

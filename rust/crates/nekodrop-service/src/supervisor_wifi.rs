@@ -307,6 +307,9 @@ impl SupervisorInner {
         if state != self.wifi {
             self.rt.confirmed = false;
             self.rt.joined = None;
+            if self.fixed_station_active() {
+                self.rt.fixed.gateway_alternate = false;
+            }
             if self.wifi == "connected" {
                 self.rt.down = Some(now);
             }
@@ -339,32 +342,71 @@ impl SupervisorInner {
 }
 impl Supervisor {
     pub(super) fn probe(&self, now: Instant) {
-        let (id, joined, g) = {
+        let (id, joined, epoch, fixed, repair) = {
             let mut s = self.lock();
             let (Some(id), Some(j)) = (s.config.station_tap_id, s.rt.joined) else {
                 return;
             };
+            let fixed = s.fixed_station_active();
+            // The normal 20 s DHCP grace + 15 s poll interval can leave just
+            // one probe before the hard 50 s deadline. During the one fixed
+            // rejoin retry sooner, but never count early misses as failures.
+            let repair = match s.rt.fixed.gateway {
+                Repair::Waiting(start) if fixed => Some(start),
+                _ => None,
+            };
+            let (grace, interval) = if repair.is_some() { (5, 5) } else { (20, 15) };
             if !s.rt.station
                 || !s.rt.wanted
                 || s.mode_changing
-                || now.saturating_duration_since(j) < Duration::from_secs(20)
+                || now.saturating_duration_since(j) < Duration::from_secs(grace)
                 || s.rt.yield_until.is_some_and(|t| now < t)
                 || s.rt
                     .probe
-                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(15))
+                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(interval))
             {
                 return;
             }
             s.rt.probe = Some(now);
-            (id, j, s.rt.epoch)
+            (id, j, s.rt.epoch, fixed, repair)
         };
         let reply = self.hw.ping(id);
+        // The rejoin command itself and "wifi connected" are not proof of a
+        // working path. Do not let a cached OS hint on the old join acknowledge
+        // a command that never arrived. A real ICMP reply is still sufficient.
+        let alternate = fixed
+            && repair.is_none_or(|start| joined > start)
+            && matches!(reply, Gateway::Silent(ip) if self.hw.station_online(id, ip));
         let mut s = self.lock();
-        if s.rt.epoch != g || s.rt.joined != Some(joined) {
+        if s.rt.epoch != epoch
+            || s.rt.joined != Some(joined)
+            || s.config.station_tap_id != Some(id)
+            || !s.rt.wanted
+            || s.fixed_station_active() != fixed
+        {
             return;
         }
-        let fixed = s.fixed_station_active();
-        let alive = matches!(reply, Gateway::Alive(_));
+        let echo = matches!(reply, Gateway::Alive(_));
+        let alive = echo || alternate;
+        if fixed && alternate != s.rt.fixed.gateway_alternate {
+            s.rt.fixed.gateway_alternate = alternate;
+            if alternate {
+                s.note("rtw8922-sta: gateway-alternate");
+            } else if !echo {
+                // A router which has never replied to ICMP must not trigger
+                // takeover/rejoin loops, but a lapsed hint cannot keep HE or
+                // automatic sleep re-entry eligible on an unverified path.
+                if s.rt.gateway.is_none_or(|ip| !s.rt.answered.contains(&ip)) {
+                    s.rt.confirmed = false;
+                }
+            }
+        }
+        if repair.is_some() && !alive {
+            // Keep the original deadline, including while the route is absent.
+            // Four short-interval misses must not abort a live repair early.
+            s.rt.fixed.missing = matches!(reply, Gateway::Missing);
+            return;
+        }
         match reply {
             Gateway::Missing => {
                 if now.saturating_duration_since(joined) <= Duration::from_secs(90) {
@@ -381,7 +423,9 @@ impl Supervisor {
                     s.rt.failures = 0
                 }
                 if alive {
-                    s.rt.answered.insert(ip);
+                    if echo {
+                        s.rt.answered.insert(ip);
+                    }
                     s.rt.failures = 0;
                     if fixed {
                         s.rt.fixed.missing = false;
@@ -435,7 +479,7 @@ impl Supervisor {
             }
         }
         drop(s);
-        if alive {
+        if echo {
             self.hw.dns(id, joined)
         }
     }

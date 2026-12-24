@@ -31,7 +31,8 @@ const GROUPS: &[(&str, &str)] = &[
 ];
 
 const MARKERS: &str = "start handback native-ready resume resume-confirmed resume-timeout resume-cancelled \
-    gateway-rejoin gateway-recovered gateway-timeout gateway-missing gateway-silent \
+    gateway-rejoin gateway-alternate gateway-recovered gateway-timeout gateway-missing gateway-silent \
+    gateway-no-join gateway-no-route gateway-no-reply \
     awdl-restart awdl-recovered awdl-exit awdl-timeout radio-exit start-timeout association-timeout \
     unsupported other-fault he-request vht-request phy-not-ready phy-unchanged phy-busy phy-cancelled \
     phy-stop-failed phy-attached he-start vht-start he-unavailable he-fallback";
@@ -180,6 +181,15 @@ mod tests {
                 .is_none()
         );
         assert!(clean("rtw8922-sta: he-start private").is_none());
+        for state in [
+            "gateway-alternate",
+            "gateway-no-join",
+            "gateway-no-route",
+            "gateway-no-reply",
+        ] {
+            assert!(clean(&format!("rtw8922-sta: {state}")).is_some());
+        }
+        assert!(clean("rtw8922-sta: gateway-alternate private").is_none());
         assert!(clean("radio: rtw8922-he80: rx-observed").is_some());
         assert!(clean("radio: radio: rtw8922-he80: rx-observed").is_some());
         assert!(clean("radio: radio: rtw8922-he80: rx-ready private").is_none());

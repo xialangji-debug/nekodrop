@@ -3,6 +3,88 @@ use super::*;
 pub(super) fn disc(x: f32, y: f32, r: f32, c: u32) -> Div {
     at(x - r, y - r, r * 2., r * 2.).rounded_full().bg(rgb(c))
 }
+// "online" is the union of all transports. Keep them usable, but never let
+// LocalSend or a live engine mask an explicit AirDrop service fault.
+fn radio_notice(wifi: &serde_json::Value, version: u64) -> Option<(&'static str, u32)> {
+    if wifi["lanOnly"] == true {
+        return None;
+    }
+    if wifi["radio"] == "service_stopped" || (wifi.is_null() && version > 0) {
+        Some(("status.noService", RED))
+    } else if wifi["radio"] == "error" {
+        Some(("status.error", RED))
+    } else if network::station_rejoining(wifi) {
+        Some(("mode.rtw8922.rejoining", SUB))
+    } else {
+        None
+    }
+}
+
+fn header_status(
+    s: &live::Snapshot, closed: bool, demo: bool, live: bool,
+) -> (&'static str, u32) {
+    if closed {
+        return ("pill.off", SUB);
+    }
+    if !demo && live {
+        if let Some(status) = radio_notice(&s.wifi, s.version) {
+            return status;
+        }
+    }
+    if demo || s.online {
+        ("pill.ready", TEAL)
+    } else if !live {
+        ("pill.preview", SUB)
+    } else if s.version == 0 {
+        ("status.starting", SUB)
+    } else {
+        ("pill.waiting", SUB)
+    }
+}
+
+fn radio_detail(detail: String) -> String {
+    match (detail.as_str(), L::code()) {
+        ("RTL8922AE Wi-Fi rejoin timed out", _) => L::t("mode.rtw8922.timeout"),
+        ("DMA memory is fragmented. Restart Windows and try again.", "zh") =>
+            "低地址内存碎片过多，无法分配 DMA 缓冲区。请重启 Windows 后重试。".to_owned(),
+        ("DMA memory is fragmented. Restart Windows and try again.", "zh-Hant") =>
+            "低位址記憶體碎片過多，無法分配 DMA 緩衝區。請重新啟動 Windows 後再試。".to_owned(),
+        _ => detail,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn concurrent_fault_wins_over_other_online_protocols_until_recovered() {
+    let mut s = live::Snapshot::default();
+    s.online = true;
+    s.protocols = vec!["localsend".to_string()];
+    s.version = 1;
+    s.wifi = serde_json::json!({
+        "mode":"concurrent", "fixedStation":true, "radio":"error",
+        "detail":"RTL8922AE Wi-Fi rejoin timed out"
+    });
+    assert_eq!(header_status(&s, false, false, true), ("status.error", RED));
+    assert_eq!(radio_detail(s.wifi["detail"].as_str().unwrap().into()), L::t("mode.rtw8922.timeout"));
+    assert_eq!(radio_detail("radio exited".into()), "radio exited");
+    assert_eq!(header_status(&s, true, false, true).0, "pill.off");
+    assert_eq!(header_status(&s, false, true, true).0, "pill.ready");
+    s.wifi["radio"] = serde_json::json!("on");
+    s.wifi["stationRejoining"] = serde_json::json!(true);
+    assert_eq!(header_status(&s, false, false, true), ("mode.rtw8922.rejoining", SUB));
+    s.wifi["stationRejoining"] = serde_json::json!(false);
+    assert_eq!(header_status(&s, false, false, true), ("pill.ready", TEAL));
+    s.wifi = serde_json::json!({"radio":"service_stopped"});
+    assert_eq!(header_status(&s, false, false, true).0, "status.noService");
+    s.wifi["lanOnly"] = serde_json::json!(true);
+    assert_eq!(header_status(&s, false, false, true).0, "pill.ready");
+    s.wifi = serde_json::Value::Null;
+    assert_eq!(header_status(&s, false, false, true).0, "status.noService");
+    s.version = 0;
+    s.online = false;
+    assert_eq!(header_status(&s, false, false, true).0, "status.starting");
+    assert_eq!(header_status(&s, false, false, false).0, "pill.preview");
+}
+
 // Keep the drawing and the two caption lines in one composition. The
 // lowest avatar replaces the search copy, without moving either guide.
 const TOP_INSET: f32 = 24.;
@@ -750,23 +832,17 @@ impl Ui {
         if self.channels_closed() {
             return Some((L::t("status.off"), L::t("radar.offHint"), SUB));
         }
-        if radio == Some("service_stopped") || (wifi.is_null() && self.state.version > 0) {
-            return Some((L::t("status.noService"), L::t("radar.serviceHint"), RED));
-        }
-        if radio == Some("error") {
-            let detail = wifi["detail"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.state.error.clone());
-            let detail = match (detail.as_str(), L::code()) {
-                ("DMA memory is fragmented. Restart Windows and try again.", "zh") =>
-                    "低地址内存碎片过多，无法分配 DMA 缓冲区。请重启 Windows 后重试。".to_owned(),
-                ("DMA memory is fragmented. Restart Windows and try again.", "zh-Hant") =>
-                    "低位址記憶體碎片過多，無法分配 DMA 緩衝區。請重新啟動 Windows 後再試。".to_owned(),
-                _ => detail,
+        if let Some((key, color)) = radio_notice(wifi, self.state.version) {
+            let detail = match key {
+                "status.noService" => L::t("radar.serviceHint"),
+                "status.error" => radio_detail(wifi["detail"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.state.error.clone())),
+                _ => String::new(),
             };
-            return Some((L::t("status.error"), detail, RED));
+            return Some((L::t(key), detail, color));
         }
         if self.state.version == 0 {
             return Some((L::t("status.starting"), String::new(), INK));
@@ -790,18 +866,15 @@ impl Ui {
         None
     }
     pub(super) fn status_button(&self,root:Div,height:f32,cx:&mut Context<Self>)->Div{
-        let closed=self.channels_closed();
-        let ready=!closed && (self.demo || self.state.online);
-        let label=if closed{L::t("pill.off")}else if ready{L::t("pill.ready")}
-            else if self.live.is_none(){L::t("pill.preview")}
-            else if self.state.version==0{L::t("status.starting")}else{L::t("pill.waiting")};
+        let (key, dot) = header_status(&self.state, self.channels_closed(), self.demo, self.live.is_some());
+        let label = L::t(key);
         let width=(pages::measure_text(cx,&label,12.,FontWeight::NORMAL)+42.).clamp(72.,130.);
         let opened=self.quick_popup.is_some();
         let header_y=skin::layout().header_y(height);
         let entry=at(if skin::mac(){190.}else{138.},header_y+6.,width,28.).rounded(px(7.))
             .when(opened,|d|d.bg(rgb(TINT)))
             .hover(|s|s.bg(rgb(TINT)))
-            .child(disc(10.,14.,3.5,if ready{TEAL}else{SUB}))
+            .child(disc(10.,14.,3.5,dot))
             .child(txt(20.,14.,width-37.,label,12.,SUB))
             .child(icon(width-10.,14.,if opened{"\u{e70e}"}else{"\u{e70d}"},8.,SUB));
         root.child(press(entry,2,cx,|s,_,_|{

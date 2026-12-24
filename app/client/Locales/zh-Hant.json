@@ -406,6 +406,8 @@
   "mode.rtw8922.queued": "傳完再切換，選回原模式即可取消",
   "mode.rtw8922.busy": "請在傳輸結束後再變更網路卡選項。僅切換模式時可以排程等候。",
   "mode.rtw8922.wait": "等待 Windows 恢復 Wi-Fi",
+  "mode.rtw8922.rejoining": "Wi-Fi 重新連線中",
+  "mode.rtw8922.timeout": "Wi-Fi 重新連線逾時。Windows 連網後，點「AirDrop 出錯」重選 Wi-Fi 和 AirDrop。",
   "mode.rtw8922.retry": "檢查 Wi-Fi 後重試並行模式",
   "mode.ondemand": "傳檔案時臨時接管網路介面卡",
   "mode.off": "暫停 AirDrop",

@@ -1,6 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 impl Supervisor {
+    // A successful INF update is not proof the device started. Stop passive
+    // wake from reclaiming a failed adapter; an explicit retry remains possible.
+    fn handback_failure(&self, c: &CardInfo, epoch: u64, cause: String) -> String {
+        let code10 = self.hw.find(Some(&c.instance_id)).is_some_and(|d| {
+            d.instance_id.eq_ignore_ascii_case(&c.instance_id)
+                && !card::bound_to_proxy(&d)
+                && d.problem == 10
+        });
+        let mut s = self.lock();
+        if s.rt.epoch == epoch {
+            s.rt.hold = true;
+            s.rt.resume = false;
+            s.rt.retry_at = None;
+            s.rt.dma_until = None;
+        }
+        if code10 {
+            "Windows Wi-Fi driver still reports Code 10 after restart. Automatic takeover paused. Save your work and fully power off the PC before retrying.".into()
+        } else {
+            cause
+        }
+    }
+
+    fn check_unclean_restart(&self, c: &CardInfo, epoch: u64) -> Result<()> {
+        if !self.reset_card(c, false) && !self.hw.vendor_running(c) {
+            return Err(self.handback_failure(
+                c, epoch, "Windows Wi-Fi driver did not start after radio shutdown".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Restarts the device after an unclean radio stop or vendor Code 10; true when
     /// the Windows driver runs afterwards. `failed`: it did not start, so try a second time.
     fn reset_card(&self, c: &CardInfo, failed: bool) -> bool {
@@ -110,7 +141,7 @@ impl Supervisor {
                             // firmware start #598) can fail the vendor driver's first start
                             // with Code 10; restart the device even after a clean stop.
                             if !self.reset_card(&c, true) {
-                                return Err(e);
+                                return Err(self.handback_failure(&c, epoch, e));
                             }
                             self.log("the Windows driver started after a device restart");
                         } else {
@@ -124,17 +155,19 @@ impl Supervisor {
                             return Ok(());
                         }
                     } else if reset {
-                        self.reset_card(&c, false);
+                        self.check_unclean_restart(&c, epoch)?;
                     } else if !self.hw.vendor_running(&c) {
                         // SetupAPI UpdateDriverForPlugAndPlayDevices can return success
                         // while the vendor driver fails to start with Code 10 (#598).
                         if !self.reset_card(&c, true) {
-                            return Err("the Windows Wi-Fi driver failed to start (Code 10)".into());
+                            return Err(self.handback_failure(
+                                &c, epoch, "the Windows Wi-Fi driver failed to start".into(),
+                            ));
                         }
                         self.log("the Windows driver started after a device restart");
                     }
                 } else if reset {
-                    self.reset_card(&c, false);
+                    self.check_unclean_restart(&c, epoch)?;
                 }
                 self.lock().rt.unclean = false;
             }

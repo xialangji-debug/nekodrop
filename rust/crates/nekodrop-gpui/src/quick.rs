@@ -45,6 +45,9 @@ fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
     if let Some(key) = network::station_notice(wifi) {
         return L::t(key);
     }
+    if !demo && wifi["radio"] == "error" {
+        return L::t("status.error");
+    }
     if wifi["mode"] == "off" {
         return L::t("pill.off");
     }
@@ -275,6 +278,9 @@ mod tests {
         assert_eq!(channel_tip(&wait, false), L::t("mode.rtw8922.wait"));
         let retry = json!({"fixedStation":true,"mode":"concurrent","radio":"error"});
         assert_eq!(channel_tip(&retry, false), L::t("mode.rtw8922.retry"));
+        let repairing = json!({"fixedStation":true,"mode":"concurrent","radio":"on","stationRejoining":true});
+        assert_eq!(channel_tip(&repairing, false), L::t("mode.rtw8922.rejoining"));
+        assert_eq!(channel_tip(&json!({"radio":"error"}), false), L::t("status.error"));
     }
 
     #[test]

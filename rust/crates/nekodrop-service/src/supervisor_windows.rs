@@ -143,6 +143,51 @@ impl WindowsHardwareBackend {
         }
     }
 }
+// A router may rate-limit ICMP while traffic keeps flowing through the
+// station TAP. Require both Windows' per-interface Internet hint and a
+// reachable IPv4 neighbour on this exact interface. Neither the host-wide
+// Internet status nor a stale ARP entry is sufficient. No extra packets.
+fn station_path_online(a: &Adapter, gateway: std::net::Ipv4Addr) -> bool {
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{
+            ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToIndex, GetIpNetEntry2,
+            GetNetworkConnectivityHintForInterface, MIB_IPNET_ROW2,
+        },
+        Networking::WinSock::{AF_INET, NL_NETWORK_CONNECTIVITY_HINT},
+    };
+
+    if a.index == 0 || a.id.is_nil() || a.pair().map(|(_, dst)| dst) != Some(gateway) {
+        return false;
+    }
+    let guid = windows_sys::core::GUID::from_u128(a.id.as_u128());
+    // SAFETY: these SDK records have zero-valid fields. Both queries write
+    // only to live stack records. Read the IPv4 union arm only for AF_INET.
+    unsafe {
+        let mut row: MIB_IPNET_ROW2 = std::mem::zeroed();
+        let mut hint: NL_NETWORK_CONNECTIVITY_HINT = std::mem::zeroed();
+        let mut index = 0;
+        if ConvertInterfaceGuidToLuid(&guid, &mut row.InterfaceLuid) != 0
+            || ConvertInterfaceLuidToIndex(&row.InterfaceLuid, &mut index) != 0
+            || index != a.index
+        {
+            return false;
+        }
+        row.Address.Ipv4.sin_family = AF_INET;
+        row.Address.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(gateway.octets());
+        GetNetworkConnectivityHintForInterface(index, &mut hint) == 0
+            && GetIpNetEntry2(&mut row) == 0
+            && row.InterfaceIndex == index
+            && station_path_matches(hint.ConnectivityLevel, row.State)
+    }
+}
+
+fn station_path_matches(internet: i32, neighbour: i32) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{
+        NetworkConnectivityLevelHintInternetAccess, NlnsReachable,
+    };
+    internet == NetworkConnectivityLevelHintInternetAccess && neighbour == NlnsReachable
+}
+
 impl HardwareBackend for WindowsHardwareBackend {
     fn bind_pending(&self, c: &CardInfo) -> bool {
         card::pending_bind(&c.hardware_id).is_some()
@@ -299,7 +344,10 @@ impl HardwareBackend for WindowsHardwareBackend {
         for _ in 0..50 {
             if self
                 .find(Some(&c.instance_id))
-                .is_some_and(|o| o.started && !card::bound_to_our_proxy(&o))
+                .is_some_and(|o| {
+                    o.instance_id.eq_ignore_ascii_case(&c.instance_id)
+                        && o.started && o.problem == 0 && !card::bound_to_our_proxy(&o)
+                })
             {
                 return true;
             }
@@ -378,6 +426,9 @@ impl HardwareBackend for WindowsHardwareBackend {
         } else {
             Gateway::Silent(dst)
         }
+    }
+    fn station_online(&self, id: Uuid, gateway: std::net::Ipv4Addr) -> bool {
+        tap_net::station_tap_find(Some(id)).is_some_and(|a| station_path_online(&a, gateway))
     }
     fn dns(&self, id: Uuid, joined: Instant) {
         if let Some(a) = tap_net::station_tap_find(Some(id)) {
@@ -563,6 +614,40 @@ impl HardwareBackend for WindowsHardwareBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_station_needs_both_internet_and_a_reachable_gateway() {
+        use windows_sys::Win32::Networking::WinSock::*;
+        let yes = NetworkConnectivityLevelHintInternetAccess;
+        assert!(station_path_matches(yes, NlnsReachable));
+        for state in [
+            NlnsUnreachable, NlnsIncomplete, NlnsProbe, NlnsDelay, NlnsStale, NlnsPermanent,
+        ] {
+            assert!(!station_path_matches(yes, state));
+        }
+        for level in [
+            NetworkConnectivityLevelHintNone, NetworkConnectivityLevelHintUnknown,
+            NetworkConnectivityLevelHintLocalAccess, NetworkConnectivityLevelHintHidden,
+            NetworkConnectivityLevelHintConstrainedInternetAccess,
+        ] {
+            assert!(!station_path_matches(level, NlnsReachable));
+        }
+        let gateway = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        let mut tap = Adapter {
+            up: true,
+            id: Uuid::from_u128(10),
+            index: 42,
+            addresses: vec![(std::net::Ipv4Addr::new(192, 0, 2, 2), 24)],
+            gateways: vec![gateway],
+            ..Default::default()
+        };
+        assert!(!station_path_online(&tap, std::net::Ipv4Addr::new(192, 0, 2, 3)));
+        tap.up = false;
+        assert!(!station_path_online(&tap, gateway));
+        tap.up = true;
+        tap.index = 0;
+        assert!(!station_path_online(&tap, gateway));
+    }
 
     #[test]
     fn awdl_metric_args_format_ipv4_and_ipv6() {

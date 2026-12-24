@@ -501,6 +501,8 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("mode.rtw8922.busy", "请在传输结束后再更改网卡选项。单独切换模式可以排队。", "Change adapter options after the transfer. A mode change alone can be queued."),
     ("mode.rtw8922.wait", "等待 Windows 恢复 Wi-Fi", "Waiting for Windows Wi-Fi"),
     ("mode.rtw8922.retry", "检查 Wi-Fi 后重试并发", "Check Wi-Fi and retry"),
+    ("mode.rtw8922.rejoining", "Wi-Fi 重连中", "Rejoining Wi-Fi"),
+    ("mode.rtw8922.timeout", "Wi-Fi 重连超时。Windows 联网后，点「AirDrop 出错」重选「Wi-Fi 和 AirDrop」。", "Wi-Fi timed out. Once Windows is online, open “AirDrop error” and reselect Wi-Fi + AirDrop."),
     ("mode.ondemand", "按需接管网卡", "Take the card when sharing"),
     ("mode.off", "暂停 AirDrop", "Pause AirDrop"),
     ("mode.off.hint", "正常上网，附近的设备看不到这台电脑。", "Wi-Fi as usual; not visible to devices nearby."),

@@ -406,6 +406,8 @@
   "mode.rtw8922.queued": "Changement à la fin du transfert",
   "mode.rtw8922.busy": "Modifiez les options de la carte après le transfert. Un simple changement de mode peut être mis en attente.",
   "mode.rtw8922.wait": "Attente du Wi-Fi Windows",
+  "mode.rtw8922.rejoining": "Reconnexion Wi-Fi",
+  "mode.rtw8922.timeout": "Délai Wi-Fi dépassé. Une fois Windows en ligne, resélectionnez Wi-Fi + AirDrop dans le menu d’état.",
   "mode.rtw8922.retry": "Vérifiez le Wi-Fi et réessayez",
   "mode.ondemand": "Prenez la carte lors de la partage",
   "mode.off": "Résultats pour AirDrop",

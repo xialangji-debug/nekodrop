@@ -406,6 +406,8 @@
   "mode.rtw8922.queued": "전송이 끝나면 전환합니다",
   "mode.rtw8922.busy": "전송이 끝난 후 어댑터 옵션을 변경하세요. 모드만 변경할 때는 전환을 예약할 수 있습니다.",
   "mode.rtw8922.wait": "Windows Wi-Fi 복구 대기 중",
+  "mode.rtw8922.rejoining": "Wi-Fi 재연결 중",
+  "mode.rtw8922.timeout": "Wi-Fi 연결 시간이 초과됐습니다. Windows가 온라인이면 상태 메뉴에서 Wi-Fi + AirDrop을 다시 선택하세요.",
   "mode.rtw8922.retry": "Wi-Fi 확인 후 재시도",
   "mode.ondemand": "공유할 때 카드를 가져옵니다.",
   "mode.off": "휴식 AirDrop",

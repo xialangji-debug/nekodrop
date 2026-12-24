@@ -48,16 +48,34 @@ requires a usable native IPv4 address and gateway on that interface, checks the 
 profile again and rechecks the AP after backup. No key is kept in the resume plan.
 Off, client quit, a different network, a busy TAP or a timeout cancels recovery.
 BLE cannot start a takeover during the wait. The resumed session needs a **new**
-gateway response and AWDL attachment within 60 seconds or it gives the card back.
+station path confirmation and AWDL attachment within 60 seconds or it gives the card back.
 Channel 149, an unconfirmed session and an interrupted repair stay with Windows.
 
-Four consecutive misses from a previously responsive gateway with a route trigger
-one same-AP rejoin through the shared station code. This can briefly interrupt Wi-Fi.
-The gateway must respond within 50 seconds. If only the AWDL process exits while the
-station is healthy, the service can restart that child once, requiring a new radio
-pipe attachment within 15 seconds. Neither path retries the whole radio. A repeated
-failure, timeout or radio exit returns the card to Windows. Gateway reachability is
-not proof of Internet access.
+The first probe is 20 seconds after joining; normal probes are 15 seconds apart.
+Some routers stop answering ICMP while Windows still has Internet on the station.
+On a silent gateway, the fixed station also checks **that TAP only**: the saved
+GUID must resolve to its current index, the up adapter must still have a usable
+address and the same IPv4 gateway, Windows must report Internet for this interface,
+and that gateway's neighbour entry must be Reachable (not Stale or Permanent).
+This read-only check makes no external request. A positive result logs
+`gateway-alternate` on transition. It does not count as a ping response or trigger
+a DNS settings check. Another adapter's Internet connection does not qualify.
+
+Four consecutive unverified misses from a previously responsive gateway with a
+route trigger one same-AP rejoin. This can briefly interrupt Wi-Fi. During that
+repair, check every 5 seconds starting 5 seconds after association, with the
+original **50 second total limit**, not four accelerated misses. An old TAP hint
+cannot confirm a lost command: recovery needs a gateway reply or the checks above
+on a new join. `stationRejoining` tells the desktop not to report Ready.
+On timeout, `gateway-no-join`, `gateway-no-route` or `gateway-no-reply` helps
+distinguish missing association, missing routing and unconfirmed liveness.
+The desktop retains the failure, with instructions for an explicit retry.
+
+If only the AWDL process exits while the station is healthy, the service can
+restart that child once, requiring a new radio pipe attachment within 15 seconds.
+Neither path retries the whole radio. A repeated failure, timeout or radio exit
+returns the card to Windows. A link check is not a file-transfer or sustained
+Internet test.
 
 ### Data path and verification
 

@@ -284,10 +284,16 @@ impl SupervisorInner {
                     return;
                 }
             }
-            // Includes the radio's 15 s join window, 20 s after association
-            // before probing and one probe interval. A missing route or a
-            // new silent gateway must not extend a repair indefinitely.
+            // The shared station has 15 s to associate. Probe a repaired link
+            // more often, without extending the deadline on repeated events,
+            // an absent route or an unresponsive gateway.
             if self.rt.fixed.gateway.expired(now, seconds(50)) {
+                self.note(match self.rt.fixed.gateway {
+                    Repair::Waiting(start) if self.rt.joined.is_none_or(|j| j <= start) =>
+                        "rtw8922-sta: gateway-no-join",
+                    _ if self.rt.fixed.missing => "rtw8922-sta: gateway-no-route",
+                    _ => "rtw8922-sta: gateway-no-reply",
+                });
                 self.fault("RTL8922AE Wi-Fi rejoin timed out".into(), now);
                 return;
             }

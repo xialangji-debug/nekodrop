@@ -152,6 +152,11 @@ pub trait HardwareBackend: Send + Sync {
     fn release(&self, id: Uuid) -> Result<()>;
     fn has_gateway(&self, id: Uuid) -> bool;
     fn ping(&self, id: Uuid) -> Gateway;
+    /// Secondary evidence for a silent gateway on the *same* fixed station.
+    /// Never consult the machine's default route or generate external traffic.
+    fn station_online(&self, _id: Uuid, _gateway: std::net::Ipv4Addr) -> bool {
+        false
+    }
     fn dns(&self, id: Uuid, joined: Instant);
     fn radio(&self, launch: RadioLaunch, generation: u64) -> Result<()>;
     fn supports_he80_rx(&self) -> bool { false }
@@ -206,6 +211,9 @@ struct FixedPhyRequest {
 #[derive(Default)]
 struct FixedLink {
     gateway: Repair,
+    // A successful, interface-scoped fallback is not an ICMP response.
+    // Log only transitions, never the IP or the adapter ID.
+    gateway_alternate: bool,
     awdl: Repair,
     missing: bool,
     verify_resume_by: Option<Instant>,
@@ -767,6 +775,11 @@ impl SupervisorInner {
             frame["stationRestorePending"] = json!(self.rt.reentry.is_some());
             if self.fixed_concurrent() {
                 frame["he80Status"] = json!(self.fixed_he80_status());
+                if self.rt.fixed.gateway.waiting() && self.fixed_station_active()
+                    && self.rt.wanted && self.state == RadioState::On
+                {
+                    frame["stationRejoining"] = json!(true);
+                }
                 if let Some(pending) = self.rt.fixed.he80_request {
                     frame["he80Pending"] = json!(pending.enable);
                 }

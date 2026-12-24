@@ -406,6 +406,8 @@
   "mode.rtw8922.queued": "転送完了後に切り替えます",
   "mode.rtw8922.busy": "アダプターの設定は転送完了後に変更してください。モードだけの変更は予約できます。",
   "mode.rtw8922.wait": "Windows の Wi-Fi 復旧待ち",
+  "mode.rtw8922.rejoining": "Wi-Fi 再接続中",
+  "mode.rtw8922.timeout": "Wi-Fi がタイムアウトしました。Windows の接続を確認し、状態メニューで Wi-Fi と AirDrop を再選択してください。",
   "mode.rtw8922.retry": "Wi-Fi を確認して再試行",
   "mode.ondemand": "シェア時にカードを取る",
   "mode.off": "休憩エアドロップ",

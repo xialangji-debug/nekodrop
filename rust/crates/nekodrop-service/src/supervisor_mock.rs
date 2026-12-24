@@ -13,10 +13,13 @@ struct Sim {
     dirty: bool,
     /// Device restarts until the Windows driver starts.
     code10: u32,
+    // SetupAPI can succeed while the vendor driver reports Code 10.
+    bind_succeeds_but_stopped: bool,
     busy: bool,
     current: Option<WlanNetwork>,
     access_denied: bool,
     silent: bool,
+    tap_online: bool,
     no_gateway: bool,
     restore_fail: bool,
     fail_proxy: bool,
@@ -108,6 +111,7 @@ impl HardwareBackend for MockHardwareBackend {
         self.record("find");
         let m = self.state();
         let proxy = m.proxy;
+        let failed = !proxy && m.code10 > 0;
         Some(CardInfo {
             instance_id: "PCI\\mock".into(),
             hardware_id: self.profile.hardware_id(),
@@ -120,8 +124,8 @@ impl HardwareBackend for MockHardwareBackend {
             inf_path: if proxy { "proxy.inf" } else { "vendor.inf" }.into(),
             provider: "vendor".into(),
             network_interface_id: Some(m.interface_id.unwrap_or_else(Uuid::nil)),
-            problem: m.driver_problem,
-            started: true,
+            problem: if failed { 10 } else { m.driver_problem },
+            started: !failed,
         })
     }
     fn candidates(&self) -> Vec<CardCandidate> {
@@ -214,7 +218,7 @@ impl HardwareBackend for MockHardwareBackend {
             return Err("driver bind pending".into());
         }
         m.proxy = false;
-        if m.code10 > 0 {
+        if m.code10 > 0 && !m.bind_succeeds_but_stopped {
             return Err("driver did not start".into());
         }
         Ok(())
@@ -288,6 +292,13 @@ impl HardwareBackend for MockHardwareBackend {
         } else {
             Gateway::Alive(ip)
         }
+    }
+    fn station_online(&self, id: Uuid, gateway: std::net::Ipv4Addr) -> bool {
+        self.record("station-online");
+        let m = self.state();
+        m.tap_online && !m.no_gateway && !m.wrong_tap
+            && m.tap_id.unwrap_or_else(|| Uuid::from_u128(10)) == id
+            && gateway == std::net::Ipv4Addr::new(192, 168, 1, 1)
     }
     fn dns(&self, _: Uuid, _: Instant) {
         self.record("dns")
@@ -375,9 +386,11 @@ fn intel_gateway_failure_still_uses_rejoin() {
     }
     s.tick(t + sec(20));
     h.state().silent = true;
+    h.state().tap_online = true;
     for dt in [35, 50, 65, 80] {
         s.tick(t + sec(dt));
     }
+    assert!(!h.state().ops.iter().any(|op| op == "station-online"));
     h.ordered(&["ping", "dns", "rejoin"]);
     assert!(h.state().proxy);
 }
@@ -1166,6 +1179,189 @@ mod rtw8922_tests {
             assert_eq!(s.snapshot()["detail"], "RTL8922AE Wi-Fi rejoin timed out");
             assert_stopped(&s, &h, t + sec(130), 1);
         }
+    }
+
+    #[test]
+    fn fixed_station_cross_checks_the_same_tap_before_disrupting_a_live_link() {
+        for ch in [44, 149] {
+            let (s, h, t) = menu(ch);
+            if ch == 149 {
+                s.lock().config.pin_channel = ch;
+            }
+            select(&s, &h, t, ch);
+            s.tick(t + sec(21));
+            h.state().silent = true;
+            for dt in [36, 51, 66] {
+                s.tick(t + sec(dt));
+            }
+            assert_eq!(s.lock().rt.failures, 3);
+            h.state().tap_online = true;
+            for dt in [81, 96, 111, 126, 141, 156, 171] {
+                s.tick(t + sec(dt));
+                assert!(s.lock().rt.confirmed);
+                assert_eq!(s.lock().rt.failures, 0);
+                assert!(s.snapshot()["stationRejoining"].is_null());
+            }
+            assert!(s.lock().rt.fixed.gateway == Repair::Available);
+            assert!(!h.state().ops.iter().any(|op| op == "rejoin" || op == "vendor"));
+            // Once both signals disappear, a real outage can still trigger recovery.
+            h.state().tap_online = false;
+            for dt in [186, 201, 216, 231] {
+                s.tick(t + sec(dt));
+            }
+            assert_eq!(s.snapshot()["stationRejoining"], true);
+            assert_eq!(h.state().ops.iter().filter(|op| *op == "rejoin").count(), 1);
+        }
+    }
+
+    #[test]
+    fn fixed_rejoin_accepts_verified_tap_before_the_original_timeout() {
+        for ch in [44, 149] {
+            let (s, h, t) = menu(ch);
+            if ch == 149 {
+                s.lock().config.pin_channel = ch;
+            }
+            select(&s, &h, t, ch);
+            let at = t + sec(1);
+            stalled_gateway(&s, &h, at);
+            assert_eq!(s.snapshot()["stationRejoining"], true);
+            // Five seconds to re-associate, then five more to restore Internet.
+            // The gateway does not answer ICMP at any point in this repair.
+            h.line("event: wifi failed");
+            s.tick(at + sec(81));
+            h.line("event: wifi connected");
+            s.tick(at + sec(86));
+            h.state().tap_online = true;
+            s.tick(at + sec(90));
+            assert!(s.lock().rt.fixed.gateway.waiting());
+            s.tick(at + sec(91));
+            assert!(s.lock().rt.fixed.gateway == Repair::Used);
+            assert!(s.lock().rt.confirmed);
+            assert!(s.snapshot()["stationRejoining"].is_null());
+            s.tick(at + sec(130));
+            let snap = s.snapshot();
+            assert_eq!(snap["radio"], "on");
+            assert_eq!(snap["channel"], ch);
+            assert_eq!(snap["wifi"], "connected");
+            assert_eq!(snap["detail"], "");
+            let m = h.state();
+            assert!(m.radio && m.proxy && m.awdl);
+            for op in ["radio", "awdld", "dns", "rejoin"] {
+                assert_eq!(m.ops.iter().filter(|v| *v == op).count(), 1, "{op}");
+            }
+            assert!(!m.ops.iter().any(|op| op == "vendor" || op.starts_with("scan")));
+        }
+    }
+
+    #[test]
+    fn fixed_repair_probes_at_five_second_intervals_but_never_rejoins_twice() {
+        let (s, h, t) = running(true);
+        stalled_gateway(&s, &h, t);
+        h.line("event: wifi failed");
+        s.tick(t + sec(81));
+        h.line("event: wifi connected");
+        s.tick(t + sec(90));
+        let start = h.state().ops.len();
+        for dt in 91..125 {
+            s.tick(t + sec(dt));
+            assert!(s.lock().rt.fixed.gateway.waiting());
+            assert!(h.state().proxy);
+        }
+        assert_eq!(h.state().ops[start..].iter().filter(|op| *op == "ping").count(), 6);
+        h.state().silent = false;
+        s.tick(t + sec(125));
+        s.tick(t + sec(131));
+        assert!(s.lock().rt.fixed.gateway == Repair::Used);
+        assert_eq!(s.state(), RadioState::On);
+        assert_eq!(h.state().ops.iter().filter(|op| *op == "rejoin").count(), 1);
+    }
+
+    #[test]
+    fn stale_wrong_or_missing_tap_does_not_cancel_the_rejoin_deadline() {
+        for case in ["lost-command", "no-route", "wrong-tap", "silent"] {
+            let (s, h, t) = running(true);
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let s = s.with_log_callback(Arc::new(move |line| {
+                if let Some(tag) = line.strip_prefix("rtw8922-sta: gateway-") {
+                    sink.lock().unwrap().push(tag.to_string());
+                }
+            }));
+            stalled_gateway(&s, &h, t);
+            if case != "lost-command" {
+                h.line("event: wifi failed");
+                s.tick(t + sec(81));
+                h.line("event: wifi connected");
+                s.tick(t + sec(90));
+            }
+            h.state().tap_online = case != "silent";
+            h.state().no_gateway = case == "no-route";
+            if case == "wrong-tap" {
+                h.state().tap_id = Some(Uuid::from_u128(11));
+            }
+            let start = h.state().ops.len();
+            for dt in 91..130 {
+                s.tick(t + sec(dt));
+                assert!(h.state().proxy, "{case}: {dt}");
+            }
+            if matches!(case, "lost-command" | "no-route") {
+                assert!(!h.state().ops[start..].iter().any(|op| op == "station-online"));
+            }
+            s.tick(t + sec(130));
+            assert_eq!(s.snapshot()["detail"], "RTL8922AE Wi-Fi rejoin timed out");
+            assert!(s.snapshot()["stationRejoining"].is_null());
+            let tag = match case {
+                "lost-command" => "no-join",
+                "no-route" => "no-route",
+                _ => "no-reply",
+            };
+            assert_eq!(*events.lock().unwrap(), ["rejoin", tag, "timeout"]);
+            assert_stopped(&s, &h, t + sec(130), 1);
+            assert_eq!(h.state().ops.iter().filter(|op| *op == "rejoin").count(), 1);
+        }
+    }
+
+    #[test]
+    fn failed_rejoin_and_code10_cannot_claim_a_clean_return_or_restart_via_ble() {
+        for dirty in [false, true] {
+            let (s, h, t) = running(true);
+            stalled_gateway(&s, &h, t);
+            {
+                let mut m = h.state();
+                m.code10 = 10;
+                m.dirty = dirty;
+                m.bind_succeeds_but_stopped = true;
+            }
+            s.tick(t + sec(130));
+            assert_eq!(s.state(), RadioState::Error);
+            assert!(s.lock().detail.contains("Code 10"));
+            assert!(!s.lock().rt.vendor_returned);
+            s.dispatch(1, &json!({"do":"wake", "fromBle":true}), t + sec(135));
+            s.tick(t + sec(250));
+            assert!(s.lock().rt.hold);
+            let m = h.state();
+            assert!(!m.ops.iter().any(|op| op == "restore-wlan"));
+            for op in ["radio", "rejoin", "vendor", "proxy"] {
+                assert_eq!(m.ops.iter().filter(|v| *v == op).count(), 1, "{op}");
+            }
+        }
+    }
+
+    #[test]
+    fn alternate_evidence_never_fabricates_an_echo_response() {
+        let (s, h, t) = running(true);
+        h.state().silent = true;
+        h.state().tap_online = true;
+        s.tick(t + sec(20));
+        assert!(s.lock().rt.confirmed);
+        assert!(s.lock().rt.answered.is_empty());
+        h.state().tap_online = false;
+        for dt in [35, 50, 65, 80, 96] {
+            s.tick(t + sec(dt));
+        }
+        assert_eq!(s.lock().rt.failures, 0);
+        assert!(!s.lock().rt.confirmed);
+        assert!(!h.state().ops.iter().any(|op| op == "rejoin" || op == "dns"));
     }
 
     #[test]
@@ -2284,6 +2480,40 @@ fn sleep_wipes_the_card() {
         assert_eq!(s.lock().rt.unclean, !works, "code10={code10}");
     }
 }
+#[cfg(test)]
+#[test]
+fn failed_vendor_start_never_claims_handback_or_reclaims_on_passive_wake() {
+    for dirty in [false, true] {
+        let (s, h, t) = setup(
+            ServiceConfig { mode: NetMode::Concurrent, ..Default::default() },
+            ChipKind::Mt792x,
+        );
+        boot(&s, &h, t);
+        {
+            let mut m = h.state();
+            m.dirty = dirty;
+            m.code10 = 10;
+            m.bind_succeeds_but_stopped = true;
+            m.ops.clear();
+        }
+        s.dispatch(1, &json!({"do": "mode", "mode": "off"}), t + sec(10));
+        s.tick(t + sec(11));
+        {
+            let st = s.lock();
+            assert_eq!(st.state, RadioState::Error);
+            assert!(st.detail.contains("Code 10"));
+            assert!(st.rt.hold && st.rt.retry_at.is_none());
+            assert!(!st.rt.vendor_returned);
+            assert!(!wake_can_start(false, st.rt.hold, false, false, false));
+            assert!(wake_can_start(true, st.rt.hold, false, false, false));
+        }
+        s.tick(t + sec(120));
+        let m = h.state();
+        assert_eq!(m.ops.iter().filter(|op| *op == "restart").count(), if dirty { 1 } else { 2 });
+        assert!(!m.ops.iter().any(|op| op == "restore-wlan" || op == "proxy"));
+    }
+}
+
 /// MT7922/RZ616 can hit Code 10 on hand-back even when the radio stopped cleanly (#598):
 /// hand_back must still restart the device so Windows Wi-Fi recovers.
 #[cfg_attr(test, test)]

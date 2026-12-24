@@ -173,7 +173,8 @@ def handoff(r):
 
 # Only the service emits these exact markers, never pass through daemon text.
 FIXED_MARKERS = {
-    "start", "gateway-rejoin", "gateway-recovered", "gateway-timeout",
+    "start", "gateway-rejoin", "gateway-alternate", "gateway-recovered", "gateway-timeout",
+    "gateway-no-join", "gateway-no-route", "gateway-no-reply",
     "gateway-missing", "gateway-silent", "awdl-restart", "awdl-recovered",
     "awdl-exit", "awdl-timeout", "radio-exit", "start-timeout",
     "association-timeout", "unsupported", "other-fault", "resume", "handback",

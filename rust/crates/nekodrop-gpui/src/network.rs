@@ -21,6 +21,11 @@ pub(super) fn selected_mode(frame: &Value) -> &Value {
     }
 }
 
+pub(super) fn station_rejoining(frame: &Value) -> bool {
+    frame["fixedStation"] == true && frame["mode"] == "concurrent"
+        && frame["radio"] == "on" && frame["stationRejoining"] == true
+}
+
 pub(super) fn station_notice(frame: &Value) -> Option<&'static str> {
     if frame["fixedStation"] != true {
         return None;
@@ -29,6 +34,8 @@ pub(super) fn station_notice(frame: &Value) -> Option<&'static str> {
         Some("mode.rtw8922.wait")
     } else if frame["mode"] == "concurrent" && frame["radio"] == "error" {
         Some("mode.rtw8922.retry")
+    } else if station_rejoining(frame) {
+        Some("mode.rtw8922.rejoining")
     } else if selected_mode(frame) != &frame["mode"] {
         Some("mode.rtw8922.queued")
     } else {

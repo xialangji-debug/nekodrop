@@ -164,11 +164,12 @@ class Lab(unittest.TestCase):
                            "2026-01-01 11:22:33 rtw8922-sta: start\nradio: ready on channel 149\n"
                            "radio: rtw8922-sta: awdl-exit\nrtw8922-sta: private-text\n"
                            "rtw8922-sta: awdl-exit private-text\n"
-                           "rtw8922-sta: gateway-rejoin\nrtw8922-sta: gateway-recovered\n"
+                           "rtw8922-sta: gateway-rejoin\nrtw8922-sta: gateway-alternate\n"
+                           "rtw8922-sta: gateway-alternate private-text\nrtw8922-sta: gateway-recovered\n"
                            "rtw8922-sta: resume\nrtw8922-sta: handback\n")
             result = lab.progress(log)
             self.assertEqual(result["rtw8922_sta"],
-                             ["start", "gateway-rejoin", "gateway-recovered", "resume", "handback"])
+                             ["start", "gateway-rejoin", "gateway-alternate", "gateway-recovered", "resume", "handback"])
             self.assertEqual(result["next"], "verify_windows_wifi")
             self.assertFalse(result["awdl_rx"])
             self.assertNotIn("private-text", json.dumps(result))

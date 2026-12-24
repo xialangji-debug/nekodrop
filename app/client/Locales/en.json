@@ -471,6 +471,8 @@
   "mode.rtw8922.queued": "Switch queued until transfer ends",
   "mode.rtw8922.busy": "Change adapter options after the transfer. A mode change alone can be queued.",
   "mode.rtw8922.wait": "Waiting for Windows Wi-Fi",
+  "mode.rtw8922.rejoining": "Rejoining Wi-Fi",
+  "mode.rtw8922.timeout": "Wi-Fi timed out. Once Windows is online, open “AirDrop error” and reselect Wi-Fi + AirDrop.",
   "mode.rtw8922.retry": "Check Wi-Fi and retry",
   "mode.ondemand": "Take the card when sharing",
   "mode.off": "Pause AirDrop",
